@@ -1,5 +1,6 @@
 import type {
 	CallRecord,
+	CapRecord,
 	MaskRecord,
 	SessionRecord,
 	TelemetryRecord,
@@ -12,7 +13,7 @@ export interface SessionSummary {
 	session: string;
 	calls: number;
 	/** Mean prompt tokens per call, split by slot. */
-	avgSlots: { system: number; tools: number; turns: number };
+	avgSlots: { system: number; tools: number; turns: number; anchor: number };
 	avgPrompt: number;
 	maxPrompt: number;
 	/** Share of prompt tokens served from the KV cache, 0..1. */
@@ -31,6 +32,8 @@ export interface SessionSummary {
 	masking: { batches: number; hidden: number; saved: number };
 	/** Tools unloaded after sitting idle, in order. */
 	unloaded: string[];
+	/** Tool results cut to the output cap, and the estimated tokens removed. */
+	capped: { count: number; cutTokens: number };
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -50,6 +53,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const searches = tools.filter((t) => t.tool === "tool_search");
 	const masks = mine.filter((r): r is MaskRecord => r.ev === "mask");
 	const unloads = mine.filter((r): r is UnloadRecord => r.ev === "unload");
+	const caps = mine.filter((r): r is CapRecord => r.ev === "cap");
 
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
 	const cachedTotal = calls.reduce((a, c) => a + c.cached, 0);
@@ -66,6 +70,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			system: Math.round(avg(calls.map((c) => c.slots.system))),
 			tools: Math.round(avg(calls.map((c) => c.slots.tools))),
 			turns: Math.round(avg(calls.map((c) => c.slots.turns))),
+			anchor: Math.round(avg(calls.map((c) => c.slots.anchor ?? 0))),
 		},
 		avgPrompt: Math.round(avg(calls.map((c) => c.prompt))),
 		maxPrompt: Math.max(0, ...calls.map((c) => c.prompt)),
@@ -90,6 +95,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 		loaded: searches.flatMap((t) => t.loaded ?? []),
 		masking: { batches: masks.length, hidden: masks.at(-1)?.hidden ?? 0, saved: masks.at(-1)?.saved ?? 0 },
 		unloaded: unloads.flatMap((u) => u.tools),
+		capped: { count: caps.length, cutTokens: caps.reduce((n, c) => n + c.from - c.to, 0) },
 	};
 }
 
@@ -98,7 +104,7 @@ export function formatSummary(s: SessionSummary): string {
 	const pct = (x: number) => `${Math.round(x * 100)}%`;
 	const lines = [
 		`Session ${s.session}: ${s.calls} model calls`,
-		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (system ${s.avgSlots.system}, tools ${s.avgSlots.tools}, turns ${s.avgSlots.turns})`,
+		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (system ${s.avgSlots.system}, tools ${s.avgSlots.tools}, turns ${s.avgSlots.turns}${s.avgSlots.anchor ? `, anchor ${s.avgSlots.anchor}` : ""})`,
 		`Cache hit rate: ${pct(s.cacheHitRate)}`,
 	];
 	if (s.avgPpMs !== undefined || s.avgTps !== undefined) {
@@ -129,5 +135,8 @@ export function formatSummary(s: SessionSummary): string {
 		);
 	}
 	if (s.unloaded.length > 0) lines.push(`Unloaded when idle: ${s.unloaded.join(", ")}`);
+	if (s.capped.count > 0) {
+		lines.push(`Capped outputs: ${s.capped.count}, about ${s.capped.cutTokens} tokens kept out of context`);
+	}
 	return lines.join("\n");
 }

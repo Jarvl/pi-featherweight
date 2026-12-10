@@ -77,13 +77,24 @@ export interface UnloadRecord {
 	tools: string[];
 }
 
+export interface CapRecord {
+	t: string;
+	ev: "cap";
+	session: string;
+	tool: string;
+	/** Estimated tokens before and after the cap. */
+	from: number;
+	to: number;
+}
+
 export type TelemetryRecord =
 	| CallRecord
 	| ToolRecord
 	| SessionRecord
 	| ToolsetRecord
 	| MaskRecord
-	| UnloadRecord;
+	| UnloadRecord
+	| CapRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 

@@ -6,8 +6,13 @@
  * request while keeping the split proportional.
  */
 
-export type SlotName = "system" | "tools" | "turns";
-export type SlotSizes = Record<SlotName, number>;
+import { isAnchor } from "../anchor/anchor.ts";
+
+export type SlotName = "system" | "tools" | "turns" | "anchor";
+/** `anchor` is absent in records written before the tail anchor existed. */
+export type SlotSizes = Record<Exclude<SlotName, "anchor">, number> & { anchor?: number };
+
+const NAMES: SlotName[] = ["system", "tools", "turns", "anchor"];
 
 interface MessageLike {
 	role?: string;
@@ -37,7 +42,7 @@ function textLength(content: unknown): number {
 
 /** Character counts per slot for a full transcript (as seen by the `context_with_system` hook). */
 export function measureSlots(messages: readonly unknown[]): SlotSizes {
-	const sizes: SlotSizes = { system: 0, tools: 0, turns: 0 };
+	const sizes: Required<SlotSizes> = { system: 0, tools: 0, turns: 0, anchor: 0 };
 	for (const raw of messages) {
 		const msg = (raw ?? {}) as MessageLike;
 		if (msg.role === "system") {
@@ -46,6 +51,8 @@ export function measureSlots(messages: readonly unknown[]): SlotSizes {
 				if (typeof section === "string") sizes.system += section.length;
 			}
 			if (msg.toolsAdded?.length) sizes.tools += JSON.stringify(msg.toolsAdded).length;
+		} else if (isAnchor({ role: msg.role ?? "", content: msg.content })) {
+			sizes.anchor += textLength(msg.content);
 		} else {
 			sizes.turns += textLength(msg.content);
 		}
@@ -57,24 +64,21 @@ export function measureSlots(messages: readonly unknown[]): SlotSizes {
  * Scales character counts to tokens so they sum to `totalTokens`.
  * Without a total, falls back to roughly 4 characters per token.
  */
-export function slotsToTokens(chars: SlotSizes, totalTokens?: number): SlotSizes {
-	const sumChars = chars.system + chars.tools + chars.turns;
-	const names: SlotName[] = ["system", "tools", "turns"];
+export function slotsToTokens(chars: SlotSizes, totalTokens?: number): Required<SlotSizes> {
+	const c = (name: SlotName) => chars[name] ?? 0;
+	const sumChars = NAMES.reduce((n, name) => n + c(name), 0);
+	const out: Required<SlotSizes> = { system: 0, tools: 0, turns: 0, anchor: 0 };
 	if (!totalTokens || sumChars === 0) {
-		return {
-			system: Math.round(chars.system / 4),
-			tools: Math.round(chars.tools / 4),
-			turns: Math.round(chars.turns / 4),
-		};
+		for (const name of NAMES) out[name] = Math.round(c(name) / 4);
+		return out;
 	}
-	const out: SlotSizes = { system: 0, tools: 0, turns: 0 };
 	let assigned = 0;
-	for (const name of names) {
-		out[name] = Math.floor((chars[name] / sumChars) * totalTokens);
+	for (const name of NAMES) {
+		out[name] = Math.floor((c(name) / sumChars) * totalTokens);
 		assigned += out[name];
 	}
 	// Give the rounding remainder to the largest slot so the parts sum exactly.
-	const largest = names.reduce((a, b) => (chars[a] >= chars[b] ? a : b));
+	const largest = NAMES.reduce((a, b) => (c(a) >= c(b) ? a : b));
 	out[largest] += totalTokens - assigned;
 	return out;
 }
