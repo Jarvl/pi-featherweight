@@ -46,14 +46,16 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 	pi.registerCommand("fw-stats", {
 		description: "Show pi-featherweight telemetry for this session (or the last one)",
 		handler: async (_args, ctx) => {
+			// ui.notify is not shown outside the interactive UI (print mode), so fall back to stdout.
+			const show = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.log(text));
 			await log.flush();
 			const records = await log.readRecent(2);
 			const target = records.some((r) => r.session === session) ? session : latestSession(records);
 			if (!target) {
-				ctx.ui.notify(`No telemetry recorded yet in ${cfg.dir}`, "info");
+				show(`No telemetry recorded yet in ${cfg.dir}`);
 				return;
 			}
-			ctx.ui.notify(formatSummary(summarizeSession(records, target)), "info");
+			show(formatSummary(summarizeSession(records, target)));
 		},
 	});
 
@@ -107,7 +109,8 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 			prompt,
 			cached: call.timings?.cachedTokens ?? usage?.cacheRead ?? 0,
 			out: usage?.output ?? 0,
-			reasoning: usage?.reasoning,
+			// llama.cpp counts thinking inside output tokens and reports 0 here, so only log a real split.
+			reasoning: usage?.reasoning || undefined,
 			pp_ms: call.timings?.promptMs,
 			tps: call.timings?.tokensPerSecond,
 			wall_ms: Date.now() - call.startedAt,
