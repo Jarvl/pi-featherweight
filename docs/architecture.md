@@ -77,7 +77,7 @@ Each model call is assembled from most stable to least stable, so the cached pre
 3. **Working turns:** messages and tool results since the last handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line placeholder that points to the saved output file.
 4. **Tail anchor:** the task near-verbatim, the plan with each step's state, the current step, any tool card a rule triggered, and the last error. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
 
-Masking runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
+Masking runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
 
 Tool output is capped as it arrives. A file read or command output over 15% of the window is cut; the model gets the head, the total size, and the exact call to read the next chunk. Full output is saved to a session file on disk.
 
@@ -139,7 +139,7 @@ The model sees a small, fixed set of tools per session. Everything else is reach
 
 Prefer a CLI plus a skill over an MCP server when both exist. A 9B model handles one bash call more reliably than the two-step search-then-call pattern, and the skill costs less context.
 
-The tool set is fixed for the whole session. It changes only between sessions, when you approve a promotion or demotion, so the prefix stays cached and earlier calls never refer to a tool that has disappeared.
+The tool set belongs to one session. Each session starts from the allowlist, which is the only global part. Within the session, `tool_search` loads tools and idle unloading removes them again (see Tool lifecycle). pi records each change in that session's history, so two pi windows keep separate sets and a resumed session gets back what it had. The allowlist itself changes only between sessions, when you approve a promotion or demotion.
 
 The tools follow SWE-agent's interface findings:
 
@@ -154,13 +154,15 @@ Tool descriptions are terse, and the system prompt holds 12 rules or fewer. Ever
 
 You can install any number of public pi packages and MCP servers, and the model still sees one search tool until it needs one of them.
 
-1. **Index on startup.** In `session_start`, `pi.getAllTools()` returns every registered tool with its name, description, parameters and source package. The catalog indexes these together with the MCP adapter's tool metadata, then disables everything not on the allowlist.
-2. **One search tool.** The model searches the catalog for any capability, MCP or community.
-3. **Activate on first use.** A community tool the model picks is turned on with `pi.setActiveTools()` for the rest of the session. It becomes a real tool with a full schema, so llama.cpp can constrain its arguments. MCP tools are called through the adapter's `mcp` tool.
-4. **One cache break per activation.** The tool list changes once; after that the prefix is stable again.
-5. **Back to the catalog next session**, unless the promotion thresholds put the tool on the allowlist.
+pi 1.8 connects MCP servers itself (`~/.pi/agent/mcp.json`) and registers each server tool as `mcp__<server>__<tool>`. A server with `deferred` exposure stays out of the prompt until a search loads it, so no separate MCP adapter is needed. pi's own `tool_search` only reaches `deferred` and `codemode` tools, though, and tools from community packages are declared as soon as they are installed. The catalog closes that gap:
 
-The active set is enforced at three points: `session_start`, re-applied in `before_agent_start` on every turn (in case another extension re-enables its tools), and a final filter in `before_provider_request` that drops any unapproved tool from the payload and logs which package added it.
+1. **Allowlist on startup.** In `session_start`, everything that is not on the allowlist is turned off with `pi.setActiveTools()`, including community tools.
+2. **One search tool.** The catalog registers its own `tool_search`, replacing pi's under the same name so pi's MCP support still turns it on for deferred servers. It ranks every tool that is off (deferred and codemode MCP tools, and community tools the allowlist turned off) with BM25 over names, descriptions and parameters.
+3. **Activate on first use.** The best few matches (3 by default) are turned on and listed with one-line signatures. They stay on until they sit idle long enough to be unloaded, or the session ends. Further matches are listed but not loaded. A loaded tool is a real tool with a full schema, so llama.cpp can constrain its arguments.
+4. **One cache break per activation.** The tool list changes once; after that the prefix is stable again.
+5. **Unloaded when idle**, and back to the catalog next session unless the promotion thresholds put the tool on the allowlist.
+
+The active set is enforced at `session_start` and re-applied in `before_agent_start` and `turn_start` (in case a package or MCP server registers or re-enables tools later). It only calls `setActiveTools()` when the set has drifted, so a steady session never breaks the cache. Telemetry logs the declared set with each tool's schema size whenever it changes. A final filter in `before_provider_request` is planned if telemetry shows tools slipping through between turns.
 
 Two protections apply to community packages:
 
@@ -169,9 +171,18 @@ Two protections apply to community packages:
 
 ### Tool lifecycle
 
-Every MCP and community tool starts in the catalog and is promoted to a direct tool only when telemetry shows the proxy is costing more than the tool's schema would. Within a session, three mechanisms keep a searched tool usable without searching again:
+Every MCP and community tool starts in the catalog and is promoted to the allowlist only when telemetry shows that searching for it costs more than its schema would.
 
-- **Actions survive masking.** Masking keeps the model's own calls and replaces only the results, so an earlier `mcp({tool, args})` call stays in context for the model to copy.
+A loaded tool's full definition goes with every request, because the model needs it to call the tool and llama.cpp needs it to check the call. Masking shrinks old tool results but not definitions, so loaded tools would pile up over a long session without idle unloading:
+
+- **Idle threshold.** A tool that `tool_search` loaded and that has not been called for 10 turns (a setting) is unloaded with `pi.setActiveTools()`. Tools on the allowlist are never unloaded.
+- **Same turn as masking.** Unloading waits for the next masking batch and runs on that turn, so both changes share one prompt rebuild. A tool is therefore unloaded at the first masking batch after it reaches the idle threshold. Every idle tool is unloaded in the same change.
+- **Reloading is a search.** If the model needs an unloaded tool again, it searches for it. Its earlier calls stay in the history, which is harmless.
+- **Cost.** With llama.cpp, the tool list sits at the top of the prompt in Qwen's chat template, so each load or unload likely reprocesses the whole prompt once. Telemetry logs the declared set on every change, so the real cost shows in prompt processing time.
+
+Within a session, three mechanisms keep a recently used tool usable without searching again, even after its results are masked:
+
+- **Actions survive masking.** Masking keeps the model's own calls and replaces only the results, so an earlier call to a loaded tool stays in context for the model to copy.
 - **Masked search results keep a signature.** The placeholder keeps a one-line signature per tool, such as `jira_search(query, project?, max_results?)`.
 - **The handoff note carries a "Tools in use" list.** The harness builds it from telemetry, not the model. It includes proxied tools with at least one successful call in the session, most recent first, capped at about 8 tools or 200 tokens. It leaves out core and promoted tools, tools only searched for, tools whose calls all failed, and skills. A tool not called since the previous handoff drops off at the next one.
 
@@ -189,7 +200,7 @@ Promotion and demotion work across sessions. Telemetry proposes each change at t
 
 Speed comes mostly from not reprocessing the prompt. With a stable prefix and llama.cpp reusing its KV cache, each turn only processes the new tokens at the tail.
 
-- **Prefix reuse.** One llama.cpp slot per session, with prompt caching on. Only masking batches and compaction rewrite earlier context, and both are planned.
+- **Prefix reuse.** One llama.cpp slot per session, with prompt caching on. Only masking batches (which also carry idle tool unloading), tool loads and compaction rewrite earlier context, and all are planned or bounded.
 - **Smaller KV cache.** Run at 32K with flash attention and a q8_0 KV cache. The VRAM this frees goes to speed, or to a larger model later.
 - **Thinking on, with a cap.** llama.cpp turns thinking off by default for Qwen3.5 9B and smaller. The harness turns it on and sets a small default per-turn budget. A `/think` command raises it for a planning-heavy turn.
 - **Model presets.** Qwen's recommended settings for precise coding with thinking: temperature 0.6, top_p 0.95, top_k 20, presence penalty 0.
@@ -206,7 +217,7 @@ Every number in this doc is a setting, not a constant.
 | --- | --- | --- |
 | Scales with the window | Compaction at 75%, tool result cap 15%, handoff note 10%, slot budgets | Stored as fractions. The window size is read from the active model's entry in pi's `models.json`, so a 16K or 64K model gets matching caps automatically |
 | Tied to the model | Thinking on or off and its budget, sampling values, turns kept whole by masking, tool-call quirks | Keyed by model id and applied automatically when the model changes. A model with no entry uses the defaults |
-| Your preferences | Allowlist, promotion and demotion thresholds, loop guard limits, `/big` target | Global, edited by hand or through approved telemetry suggestions |
+| Your preferences | Allowlist, idle turns before unloading, promotion and demotion thresholds, loop guard limits, `/big` target | Global, edited by hand or through approved telemetry suggestions |
 
 All three live in one settings file in this repo, with defaults at the top and per-model overrides below. Nothing is configured per project: the completion gate detects each repo's checks on its own, and a line in a repo's AGENTS.md can override them.
 
@@ -240,7 +251,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows.
 4. **Lean tool interface, tool-call repair and the repetition guard.**
 5. **Completion gate.**
-6. **Allowlist and integrations:** skills for common CLIs, then the tool catalog and MCP proxy.
+6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
 7. **Speed extras and the lessons file:** side-model jobs, the `/big` command, and itemized lessons.
 
 ## Sources
@@ -248,5 +259,5 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 - [pi extension API docs](https://app.unpkg.com/@earendil-works/pi-coding-agent@0.83.0/files/docs/extensions.md)
 - [pi README](https://unpkg.com/@earendil-works/pi-coding-agent@0.83.0/README.md)
 - [little-coder](https://github.com/itayinbarr/little-coder): small-model extensions built on pi
-- [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter): MCP proxy tool and lazy servers
+- [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter): MCP proxy tool and lazy servers (superseded by pi 1.8's built-in MCP support)
 - [Coding agent on a 6 GB GPU](https://blog.wiseprobe.io/posts/coding-agent-6gb-laptop-gpu-4b-model/)

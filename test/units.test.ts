@@ -11,7 +11,7 @@ import {
 } from "../src/settings.ts";
 import { fileForDate, TelemetryLog } from "../src/telemetry/log.ts";
 import { measureSlots, slotsToTokens } from "../src/telemetry/slots.ts";
-import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
+import { formatSummary, latestSession, summarizeSession } from "../src/telemetry/stats.ts";
 import { extractTimings } from "../src/telemetry/timings.ts";
 
 let dir: string;
@@ -142,6 +142,26 @@ describe("log", () => {
 });
 
 describe("stats", () => {
+	it("picks the latest session that made a model call", () => {
+		const t = "2026-01-01T00:00:00Z";
+		const records = [
+			{
+				t,
+				ev: "call",
+				session: "a",
+				model: "m",
+				slots: { system: 0, tools: 0, turns: 0 },
+				prompt: 1,
+				cached: 0,
+				out: 1,
+			},
+			{ t, ev: "session", session: "b", kind: "start" },
+		] as const;
+		expect(latestSession(records as never)).toBe("a");
+		expect(latestSession([records[1]] as never)).toBe("b");
+		expect(latestSession([])).toBeUndefined();
+	});
+
 	it("summarizes calls, cache hits and tools for one session", () => {
 		const call = (prompt: number, cached: number) => ({
 			t: "x",
