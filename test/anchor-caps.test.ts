@@ -13,7 +13,7 @@ import {
 	parsePlan,
 } from "../src/anchor/anchor.ts";
 import { registerAnchor } from "../src/anchor/index.ts";
-import { capContextFiles, capHead, outputNote } from "../src/caps/cap.ts";
+import { capContextFiles, capHead, capTail, outputNote, readNote, tailNote } from "../src/caps/cap.ts";
 import { registerCaps } from "../src/caps/index.ts";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
@@ -203,6 +203,24 @@ describe("capHead and notes", () => {
 		);
 	});
 
+	it("keeps whole lines from the end for tail caps", () => {
+		const c = capTail("aaa\nbbb\nccc\nddd", 8);
+		expect(c).toEqual({ text: "ccc\nddd", keptLines: 2, totalLines: 4, totalChars: 15 });
+		expect(capTail("x".repeat(50) + "END", 10)?.text).toBe(`${"x".repeat(7)}END`);
+		if (!c) throw new Error("expected a cap");
+		expect(tailNote(c, "/o/f.txt")).toBe(
+			'[Output truncated to save context: showing the last 2 of 4 lines (7 of 15 characters). Full output saved to /o/f.txt. To see the start, call read with path "/o/f.txt".]',
+		);
+	});
+
+	it("points a capped read back to the file, counting from its offset", () => {
+		const c = capHead("aaa\nbbb\nccc\nddd", 8);
+		if (!c) throw new Error("expected a cap");
+		expect(readNote(c, "src/a.ts", 41)).toBe(
+			'[Output truncated to save context: showing lines 41-42 of src/a.ts (7 of 15 characters). To see more, call read with path "src/a.ts" and offset 43.]',
+		);
+	});
+
 	it("fits context files into the budget with a pointer to the full file", () => {
 		const big = Array.from({ length: 200 }, (_, i) => `rule ${i}`).join("\n");
 		const { files, cut } = capContextFiles(
@@ -231,6 +249,12 @@ describe("caps hooks", () => {
 	const settings = () => mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } });
 	const ctx = { model: { id: "m", contextWindow: 1000 }, sessionManager: { getSessionId: () => "sess" } };
 
+	const callResult = async (pi: ReturnType<typeof fakePi>, event: Record<string, unknown>) => {
+		const [handler] = pi.handlers.get("tool_result") ?? [];
+		return (await handler?.(event, ctx)) as { content: { type: string; text?: string }[] };
+	};
+	const numbered = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+
 	it("caps a large tool result, saves the full output and reports it", async () => {
 		const pi = fakePi();
 		const bus = new EventBus();
@@ -239,19 +263,16 @@ describe("caps hooks", () => {
 		registerCaps(pi.api, settings(), bus);
 		await pi.emit("session_start", { type: "session_start" }, ctx);
 
-		const full = Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n");
-		const [handler] = pi.handlers.get("tool_result") ?? [];
-		const r = (await handler?.(
-			{
-				toolName: "bash",
-				toolCallId: "call-1",
-				content: [
-					{ type: "text", text: full },
-					{ type: "image", data: "", mimeType: "image/png" },
-				],
-			},
-			ctx,
-		)) as { content: { type: string; text?: string }[] };
+		const full = numbered(300);
+		const r = await callResult(pi, {
+			toolName: "mcp__docs__query",
+			toolCallId: "call-1",
+			input: {},
+			content: [
+				{ type: "text", text: full },
+				{ type: "image", data: "", mimeType: "image/png" },
+			],
+		});
 
 		// 15% of 1,000 tokens at 4 characters each = 600 characters, plus the note.
 		const text = r.content[0]?.text ?? "";
@@ -259,10 +280,40 @@ describe("caps hooks", () => {
 		expect(text.startsWith("line 0\nline 1")).toBe(true);
 		expect(text).toContain(`Full output saved to ${saved}`);
 		expect(r.content[1]?.type).toBe("image");
-		expect(existsSync(saved)).toBe(true);
 		expect(readFileSync(saved, "utf8")).toBe(full);
-		expect(caps).toEqual([{ tool: "bash", fromChars: full.length, toChars: expect.any(Number) }]);
+		expect(caps).toEqual([{ tool: "mcp__docs__query", fromChars: full.length, toChars: expect.any(Number) }]);
 		expect(caps[0]?.toChars).toBeLessThanOrEqual(600);
+	});
+
+	it("keeps the end of bash output, with the note first", async () => {
+		const pi = fakePi();
+		registerCaps(pi.api, settings());
+		const r = await callResult(pi, {
+			toolName: "bash",
+			toolCallId: "b1",
+			input: { command: "make" },
+			content: [{ type: "text", text: `${numbered(300)}\nerror: build failed` }],
+		});
+		const text = r.content[0]?.text ?? "";
+		expect(text.startsWith("[Output truncated to save context: showing the last")).toBe(true);
+		expect(text.endsWith("error: build failed")).toBe(true);
+	});
+
+	it("points a capped read at the original file and saves no copy", async () => {
+		const pi = fakePi();
+		registerCaps(pi.api, settings());
+		const r = await callResult(pi, {
+			toolName: "read",
+			toolCallId: "r1",
+			input: { path: "logs/app.log", offset: 101 },
+			content: [{ type: "text", text: numbered(300) }],
+		});
+		const text = r.content[0]?.text ?? "";
+		expect(text.startsWith("line 0")).toBe(true);
+		expect(text).toMatch(/showing lines 101-\d+ of logs\/app\.log/);
+		expect(text).toMatch(/call read with path "logs\/app\.log" and offset \d+\.\]$/);
+		expect(existsSync(join(dir, "sess"))).toBe(false);
+		expect(existsSync(join(dir, "unknown"))).toBe(false);
 	});
 
 	it("leaves small results alone", async () => {
