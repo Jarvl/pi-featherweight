@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** design stage. No code yet. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Only the telemetry module is built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -31,6 +31,44 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
 
 Every number is a setting. Values that depend on the window are stored as fractions, and model-specific values (thinking, sampling) are keyed by model id and applied automatically when the model changes.
+
+## Install
+
+```sh
+git clone https://github.com/Jarvl/pi-featherweight
+cd pi-featherweight
+npm install
+pi install ./
+```
+
+Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed and tool usage.
+
+## Settings
+
+All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you leave out uses the default. A missing or invalid file falls back to defaults with a warning.
+
+```json
+{
+  "telemetry": {
+    "enabled": true,
+    "dir": "~/.pi/featherweight/telemetry",
+    "retentionDays": 30
+  },
+  "models": {
+    "qwen3.5-9b": { "contextWindow": 32768 }
+  }
+}
+```
+
+Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
+
+## Development
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+```
 
 ## Reference setup
 
