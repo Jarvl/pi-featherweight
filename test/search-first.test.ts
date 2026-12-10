@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAnchor } from "../src/anchor/anchor.ts";
 import { registerAnchor } from "../src/anchor/index.ts";
@@ -53,11 +53,24 @@ describe("unread tracker", () => {
 		expect(unreadLine(t.list())).toBe(
 			"Unread: a.md lines 61-1,000. Grep or read these before answering from them.",
 		);
-		t.markRead("/p/a.md", "/x", 61, 400);
+		// An absolute path to the same file from another folder; resolve() keeps this right on Windows too.
+		t.markRead(resolve("/p", "a.md"), "/x", 61, 400);
 		expect(t.list()).toEqual([{ path: "a.md", from: 401, to: 1000 }]);
 		t.markRead("a.md", "/p", 500, 900);
 		expect(t.list()[0]?.from).toBe(401);
 		t.markRead("a.md", "/p", 380, 1000);
+		expect(t.list()).toEqual([]);
+	});
+
+	it("matches relative, absolute and differently cased paths to one file on Windows", () => {
+		const t = new UnreadTracker(3, win32);
+		t.markUnread("docs\\A.md", "C:\\proj", 61, 1000);
+		t.markRead("c:\\PROJ\\docs\\a.md", "D:\\other", 61, 400);
+		expect(t.list()).toEqual([{ path: "docs\\A.md", from: 401, to: 1000 }]);
+		t.markRead("docs/a.md", "C:\\proj", 401, 1000);
+		expect(t.list()).toEqual([]);
+		t.markUnread("docs\\b.md", "C:\\proj", 1, 2);
+		t.markSearched({ path: "docs" }, "C:\\Proj");
 		expect(t.list()).toEqual([]);
 	});
 

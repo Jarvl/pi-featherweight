@@ -11,7 +11,8 @@
  * `git checkout` of another branch):
  *   node eval-reads.mjs --label main --runs 10
  *   node eval-reads.mjs --label search-first --runs 10
- * Options: --pi <command> (default "pi"), --model <pattern>, --out <results.jsonl>,
+ * Options: --pi <command or launcher .js> (default "pi"; on Windows, ~/.pi/agent/bin/pi-launcher.js
+ *          when it exists, run with node and no shell), --model <pattern>, --out <results.jsonl>,
  *          --timeout <seconds per run, default 300>, --only <question id>.
  * Results are appended to the --out file (default ./eval-reads.jsonl), and a summary of all
  * labels in that file is printed at the end.
@@ -19,7 +20,7 @@
 
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const args = process.argv.slice(2);
@@ -29,7 +30,10 @@ const opt = (name, fallback) => {
 };
 const label = opt("label", "unlabeled");
 const runs = Number(opt("runs", "10"));
-const piCmd = opt("pi", "pi");
+// On Windows `pi` is a shim that needs a shell, and a shell would split the question into
+// words. So when pi's own launcher script exists, run it with node directly and use no shell.
+const windowsLauncher = join(homedir(), ".pi", "agent", "bin", "pi-launcher.js");
+const piCmd = opt("pi", process.platform === "win32" && existsSync(windowsLauncher) ? windowsLauncher : "pi");
 const model = opt("model", undefined);
 const out = resolve(opt("out", "eval-reads.jsonl"));
 const timeoutMs = Number(opt("timeout", "300")) * 1000;
@@ -96,7 +100,11 @@ function runOnce(q) {
 		const piArgs = ["--mode", "json", "--no-session"];
 		if (model) piArgs.push("--model", model);
 		piArgs.push(q.ask);
-		const child = spawn(piCmd, piArgs, { cwd: work, shell: process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] });
+		// A .js launcher runs with this node; anything else is run as a program. Never through a shell.
+		const isScript = /\.(c|m)?js$/i.test(piCmd);
+		const [cmd, cmdArgs] = isScript ? [process.execPath, [piCmd, ...piArgs]] : [piCmd, piArgs];
+		const child = spawn(cmd, cmdArgs, { cwd: work, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+		child.on("error", (err) => console.error(`Could not start ${piCmd}: ${err.message}. Pass --pi <path to pi or its launcher .js>.`));
 		let buf = "";
 		let prompt = 0;
 		let calls = 0;

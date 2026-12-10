@@ -3,7 +3,10 @@
  * can remind it. A range clears once a later read reaches it or the model searches the file.
  */
 
-import { basename, isAbsolute, resolve } from "node:path";
+import nodePath from "node:path";
+
+/** The path functions the tracker uses; tests pass `path.win32` to check Windows behaviour. */
+export type PathImpl = Pick<typeof nodePath, "resolve" | "sep" | "basename">;
 
 export interface UnreadRange {
 	/** The path as the model wrote it. */
@@ -15,14 +18,19 @@ export interface UnreadRange {
 export class UnreadTracker {
 	private ranges = new Map<string, UnreadRange>();
 
-	constructor(private readonly maxShown = 3) {}
+	constructor(
+		private readonly maxShown = 3,
+		private readonly paths: PathImpl = nodePath,
+	) {}
 
 	clear(): void {
 		this.ranges.clear();
 	}
 
+	/** One key per file: resolved against the working folder, and case-insensitive on Windows. */
 	private key(path: string, cwd: string): string {
-		return isAbsolute(path) ? path : resolve(cwd, path);
+		const full = this.paths.resolve(cwd, path);
+		return this.paths.sep === "\\" ? full.toLowerCase() : full;
 	}
 
 	/** Records that lines from..to of a file were not shown. */
@@ -44,8 +52,10 @@ export class UnreadTracker {
 	markSearched(targets: { path?: string; text?: string }, cwd: string): void {
 		for (const [k, r] of [...this.ranges.entries()]) {
 			const p = targets.path ? this.key(targets.path, cwd) : undefined;
-			const inPath = p !== undefined && (p === k || k.startsWith(`${p}/`) || k.startsWith(`${p}\\`));
-			const named = targets.text?.includes(basename(r.path)) ?? false;
+			const inPath =
+				p !== undefined &&
+				(p === k || k.startsWith(p.endsWith(this.paths.sep) ? p : `${p}${this.paths.sep}`));
+			const named = targets.text?.includes(this.paths.basename(r.path)) ?? false;
 			if (inPath || named) this.ranges.delete(k);
 		}
 	}
