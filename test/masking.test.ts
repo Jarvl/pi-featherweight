@@ -200,6 +200,14 @@ describe("idle unloading", () => {
 		expect(pi.active()).not.toContain("mcp__docs__query");
 		expect(pi.active()).toContain("read");
 		expect(unloads).toEqual([["mcp__docs__query", "mcp__docs__resolve"]]);
+
+		// Still registered as deferred, so the catalog can load it again.
+		expect(pi.tools.get("mcp__docs__query")?.exposure).toBe("deferred");
+		const again = (await search("query library docs")) as { details: { loaded: string[] } };
+		expect(again.details.loaded).toContain("mcp__docs__query");
+		expect(pi.active()).toContain("mcp__docs__query");
+		await turn(15);
+		expect(pi.active()).toContain("mcp__docs__query"); // idle count restarted on reload
 	});
 
 	it("keeps a tool that was used recently", async () => {
