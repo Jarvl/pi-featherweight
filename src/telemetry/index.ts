@@ -4,6 +4,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { EventBus } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { settingsForModel } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
@@ -33,7 +34,7 @@ function loadedTools(result: unknown): string[] | undefined {
 	return Array.isArray(loaded) && loaded.every((x) => typeof x === "string") ? loaded : undefined;
 }
 
-export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
+export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
 	const cfg = settings.telemetry;
 	const log = new TelemetryLog(cfg.dir, (err) =>
 		console.error(`[featherweight] telemetry write failed: ${err.message}`),
@@ -88,6 +89,20 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 	});
 
 	if (!cfg.enabled) return;
+
+	bus?.on("mask", (e) => {
+		void log.append({
+			t: now(),
+			ev: "mask",
+			session,
+			boundary: e.boundary,
+			hidden: e.hidden,
+			saved: Math.round(e.savedChars / 4),
+		});
+	});
+	bus?.on("unload", (e) => {
+		void log.append({ t: now(), ev: "unload", session, tools: e.tools });
+	});
 
 	pi.on("session_start", async (event, ctx) => {
 		session = ctx.sessionManager.getSessionId();

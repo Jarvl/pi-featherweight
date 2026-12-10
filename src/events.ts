@@ -1,0 +1,31 @@
+/**
+ * In-package events, so modules can report to telemetry without depending on it.
+ * Each `featherweight(pi)` call creates its own bus, so two pi sessions in one process stay apart.
+ */
+
+export interface FeatherweightEvents {
+	/** A masking batch took effect: tool outputs from turns before `boundary` are now hidden. */
+	mask: { boundary: number; hidden: number; savedChars: number };
+	/** Tools unloaded after sitting idle. */
+	unload: { tools: string[]; idleTurns: number };
+}
+
+type Listener<T> = (payload: T) => void;
+
+export class EventBus {
+	private listeners = new Map<keyof FeatherweightEvents, Listener<never>[]>();
+
+	on<K extends keyof FeatherweightEvents>(name: K, listener: Listener<FeatherweightEvents[K]>): void {
+		this.listeners.set(name, [...(this.listeners.get(name) ?? []), listener as Listener<never>]);
+	}
+
+	emit<K extends keyof FeatherweightEvents>(name: K, payload: FeatherweightEvents[K]): void {
+		for (const listener of this.listeners.get(name) ?? []) {
+			try {
+				(listener as Listener<FeatherweightEvents[K]>)(payload);
+			} catch {
+				// A failing listener (for example telemetry) must never break the turn.
+			}
+		}
+	}
+}

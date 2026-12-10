@@ -142,6 +142,28 @@ describe("log", () => {
 });
 
 describe("stats", () => {
+	it("summarizes masking batches and idle unloads", () => {
+		const t = "2026-01-01T00:00:00Z";
+		const records = [
+			{
+				t,
+				ev: "call",
+				session: "s",
+				model: "m",
+				slots: { system: 1, tools: 1, turns: 1 },
+				prompt: 3,
+				cached: 0,
+				out: 1,
+			},
+			{ t, ev: "mask", session: "s", boundary: 5, hidden: 4, saved: 900 },
+			{ t, ev: "mask", session: "s", boundary: 10, hidden: 9, saved: 2100 },
+			{ t, ev: "unload", session: "s", tools: ["mcp__docs__query"] },
+		];
+		const text = formatSummary(summarizeSession(records as never, "s"));
+		expect(text).toContain("Masking: 2 batches, 9 outputs hidden, about 2100 tokens saved per request");
+		expect(text).toContain("Unloaded when idle: mcp__docs__query");
+	});
+
 	it("picks the latest session that made a model call", () => {
 		const t = "2026-01-01T00:00:00Z";
 		const records = [

@@ -77,7 +77,7 @@ Each model call is assembled from most stable to least stable, so the cached pre
 3. **Working turns:** messages and tool results since the last handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line placeholder that points to the saved output file.
 4. **Tail anchor:** the task near-verbatim, the plan with each step's state, the current step, any tool card a rule triggered, and the last error. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
 
-Masking runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
+Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. It runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
 
 Tool output is capped as it arrives. A file read or command output over 15% of the window is cut; the model gets the head, the total size, and the exact call to read the next chunk. Full output is saved to a session file on disk.
 
@@ -176,7 +176,7 @@ Every MCP and community tool starts in the catalog and is promoted to the allowl
 A loaded tool's full definition goes with every request, because the model needs it to call the tool and llama.cpp needs it to check the call. Masking shrinks old tool results but not definitions, so loaded tools would pile up over a long session without idle unloading:
 
 - **Idle threshold.** A tool that `tool_search` loaded and that has not been called for 10 turns (a setting) is unloaded with `pi.setActiveTools()`. Tools on the allowlist are never unloaded.
-- **Same turn as masking.** Unloading waits for the next masking batch and runs on that turn, so both changes share one prompt rebuild. A tool is therefore unloaded at the first masking batch after it reaches the idle threshold. Every idle tool is unloaded in the same change.
+- **Same turn as masking.** Unloading waits for the next masking batch and runs on that turn, so both changes share one prompt rebuild. A tool is therefore unloaded at the first masking batch after it reaches the idle threshold. Every idle tool is unloaded in the same change. The unload is applied in `turn_end`, because pi applies a tool-set change made there to the next request, the same request where the new batch is masked.
 - **Reloading is a search.** If the model needs an unloaded tool again, it searches for it. Its earlier calls stay in the history, which is harmless.
 - **Cost.** With llama.cpp, the tool list sits at the top of the prompt in Qwen's chat template, so each load or unload likely reprocesses the whole prompt once. Telemetry logs the declared set on every change, so the real cost shows in prompt processing time.
 
