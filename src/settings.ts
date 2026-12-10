@@ -30,17 +30,39 @@ export interface ToolSettings {
 	maxLoad: number;
 	/** Most matches one catalog search lists (loaded or not). */
 	maxResults: number;
+	/**
+	 * A tool loaded by the catalog is unloaded after this many turns without a call. Unloading runs on
+	 * the same turn as a masking batch. 0 never unloads.
+	 */
+	idleTurns: number;
+}
+
+export interface MaskingSettings {
+	enabled: boolean;
+	/** Tool output from this many most recent turns stays whole. A model can override it. */
+	keepTurns: number;
+	/** Older turns are masked this many at a time, so the prompt is rebuilt once per batch. */
+	batchTurns: number;
+	/** Outputs shorter than this many characters are never masked. */
+	minChars: number;
+	/** Folder where masked outputs are saved, one subfolder per session. */
+	outputsDir: string;
+	/** Saved outputs older than this many days are deleted at session start. 0 keeps everything. */
+	retentionDays: number;
 }
 
 /** Settings that depend on the active model, keyed by model id under `models`. */
 export interface ModelSettings {
 	/** Overrides the context window reported by pi's models.json. */
 	contextWindow?: number;
+	/** Overrides masking.keepTurns for this model. */
+	keepTurns?: number;
 }
 
 export interface Settings {
 	telemetry: TelemetrySettings;
 	tools: ToolSettings;
+	masking: MaskingSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -58,6 +80,15 @@ export const DEFAULT_SETTINGS: Settings = {
 		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
 		maxLoad: 3,
 		maxResults: 6,
+		idleTurns: 10,
+	},
+	masking: {
+		enabled: true,
+		keepTurns: 10,
+		batchTurns: 5,
+		minChars: 300,
+		outputsDir: join(DATA_DIR, "outputs"),
+		retentionDays: 30,
 	},
 	modelDefaults: {},
 	models: {},

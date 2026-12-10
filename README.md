@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** early. Telemetry and the tool allowlist and catalog are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, and observation masking with idle tool unloading are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -47,7 +47,7 @@ pi-featherweight replaces pi's built-in `tool_search`, so turn the built-in one 
 { "extensions": ["-builtin:tool-search"] }
 ```
 
-Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, and catalog searches.
+Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, catalog searches, masking batches and idle unloads.
 
 ## Settings
 
@@ -64,15 +64,26 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "enabled": true,
     "allow": ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
     "maxLoad": 3,
-    "maxResults": 6
+    "maxResults": 6,
+    "idleTurns": 10
+  },
+  "masking": {
+    "enabled": true,
+    "keepTurns": 10,
+    "batchTurns": 5,
+    "minChars": 300,
+    "outputsDir": "~/.pi/featherweight/outputs",
+    "retentionDays": 30
   },
   "models": {
-    "qwen3.5-9b": { "contextWindow": 32768 }
+    "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
   }
 }
 ```
 
 `tools.allow` is the only set of tools the model sees at the start of a session. Every other tool, including tools from community packages and MCP servers, stays off until the model finds it with `tool_search`, which loads up to `maxLoad` matches for the rest of the session. See [docs/mcp.md](docs/mcp.md) for MCP servers.
+
+Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, `batchTurns` turns at a time so the prompt is rebuilt once per batch. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
 
