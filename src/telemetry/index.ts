@@ -9,7 +9,7 @@ import type { Settings } from "../settings.ts";
 import { settingsForModel } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
-import { measureSlots, type SlotSizes, slotsToTokens } from "./slots.ts";
+import { estimateTokens, measureSlots, type SlotSizes, slotsToTokens } from "./slots.ts";
 import { formatSummary, latestSession, summarizeSession } from "./stats.ts";
 import { extractTimings, type LlamaTimings } from "./timings.ts";
 
@@ -106,8 +106,9 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			ev: "cap",
 			session,
 			tool: e.tool,
-			from: Math.round(e.fromChars / 4),
-			to: Math.round(e.toChars / 4),
+			from: e.fromTokens ?? Math.round(e.fromChars / 4),
+			to: e.toTokens ?? Math.round(e.toChars / 4),
+			counted: e.fromTokens !== undefined || undefined,
 		});
 	});
 	bus?.on("unload", (e) => {
@@ -162,6 +163,7 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			model: msg.model,
 			window,
 			slots: slotsToTokens(call.slotChars ?? { system: 0, tools: 0, turns: 0 }, prompt || undefined),
+			est: call.slotChars ? estimateTokens(call.slotChars) : undefined,
 			prompt,
 			cached: call.timings?.cachedTokens ?? usage?.cacheRead ?? 0,
 			out: usage?.output ?? 0,

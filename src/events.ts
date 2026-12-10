@@ -9,7 +9,14 @@ export interface FeatherweightEvents {
 	/** Tools unloaded after sitting idle. */
 	unload: { tools: string[]; idleTurns: number };
 	/** A tool result was cut to the output cap. */
-	cap: { tool: string; fromChars: number; toChars: number };
+	cap: {
+		tool: string;
+		fromChars: number;
+		toChars: number;
+		/** Real token counts from llama.cpp, when counting worked. */
+		fromTokens?: number;
+		toTokens?: number;
+	};
 }
 
 type Listener<T> = (payload: T) => void;

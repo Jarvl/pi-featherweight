@@ -10,6 +10,8 @@ export interface CallRecord {
 	model: string;
 	window?: number;
 	slots: SlotSizes;
+	/** The prompt estimated at 4 characters per token, to compare with `prompt`. */
+	est?: number;
 	prompt: number;
 	cached: number;
 	out: number;
@@ -85,6 +87,8 @@ export interface CapRecord {
 	/** Estimated tokens before and after the cap. */
 	from: number;
 	to: number;
+	/** True when from/to are llama.cpp's real counts rather than characters / 4. */
+	counted?: boolean;
 }
 
 export type TelemetryRecord =
