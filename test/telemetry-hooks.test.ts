@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { registerTelemetry } from "../src/telemetry/index.ts";
 import { TelemetryLog } from "../src/telemetry/log.ts";
@@ -48,6 +48,7 @@ describe("telemetry hooks", () => {
 		const ctx = {
 			model: { id: "qwen3.5-9b", contextWindow: 32768 },
 			sessionManager: { getSessionId: () => "sess-1" },
+			hasUI: true,
 			ui: { notify: (m: string) => notes.push(m) },
 		};
 
@@ -109,6 +110,7 @@ describe("telemetry hooks", () => {
 		expect(call.cached).toBe(800);
 		expect(call.pp_ms).toBe(120);
 		expect(call.tps).toBe(55);
+		expect(call.reasoning).toBeUndefined();
 		expect(call.slots.system + call.slots.tools + call.slots.turns).toBe(1200);
 		expect(call.slots.system).toBeGreaterThan(call.slots.turns);
 
@@ -118,6 +120,12 @@ describe("telemetry hooks", () => {
 
 		await pi.commands.get("fw-stats")?.handler("", ctx);
 		expect(notes.at(-1)).toContain("1 model calls");
+
+		const printed: string[] = [];
+		const spy = vi.spyOn(console, "log").mockImplementation((m: string) => void printed.push(m));
+		await pi.commands.get("fw-stats")?.handler("", { ...ctx, hasUI: false });
+		spy.mockRestore();
+		expect(printed.at(-1)).toContain("1 model calls");
 	});
 
 	it("registers no hooks when disabled, but keeps the stats command", () => {
