@@ -1,0 +1,192 @@
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	DEFAULT_SETTINGS,
+	expandHome,
+	loadSettings,
+	mergeSettings,
+	settingsForModel,
+} from "../src/settings.ts";
+import { fileForDate, TelemetryLog } from "../src/telemetry/log.ts";
+import { measureSlots, slotsToTokens } from "../src/telemetry/slots.ts";
+import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
+import { extractTimings } from "../src/telemetry/timings.ts";
+
+let dir: string;
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), "fw-test-"));
+});
+afterEach(async () => {
+	await rm(dir, { recursive: true, force: true });
+});
+
+describe("settings", () => {
+	it("expands ~ in paths", () => {
+		expect(expandHome("~/x/y")).toBe(join(homedir(), "x/y"));
+		expect(expandHome("/abs/path")).toBe("/abs/path");
+	});
+
+	it("deep-merges overrides onto defaults", () => {
+		const merged = mergeSettings(DEFAULT_SETTINGS, { telemetry: { retentionDays: 7 } });
+		expect(merged.telemetry.retentionDays).toBe(7);
+		expect(merged.telemetry.enabled).toBe(true);
+	});
+
+	it("applies per-model overrides over model defaults", () => {
+		const s = mergeSettings(DEFAULT_SETTINGS, {
+			modelDefaults: { contextWindow: 32768 },
+			models: { "qwen3.5-9b": { contextWindow: 16384 } },
+		});
+		expect(settingsForModel(s, "qwen3.5-9b").contextWindow).toBe(16384);
+		expect(settingsForModel(s, "other").contextWindow).toBe(32768);
+		expect(settingsForModel(s, undefined).contextWindow).toBe(32768);
+	});
+
+	it("falls back to defaults on a missing or invalid file", async () => {
+		expect(loadSettings(join(dir, "missing.json")).settings).toBe(DEFAULT_SETTINGS);
+		const bad = join(dir, "bad.json");
+		await writeFile(bad, "{ not json");
+		const result = loadSettings(bad);
+		expect(result.settings).toBe(DEFAULT_SETTINGS);
+		expect(result.error).toMatch(/Could not read/);
+	});
+});
+
+describe("slots", () => {
+	const transcript = [
+		{
+			role: "system",
+			content: "x".repeat(400),
+			sections: { skills: "y".repeat(100) },
+			toolsAdded: [{ name: "read" }],
+		},
+		{ role: "user", content: "z".repeat(300) },
+		{
+			role: "assistant",
+			content: [
+				{ type: "text", text: "a".repeat(200) },
+				{ type: "thinking", thinking: "b".repeat(100) },
+			],
+		},
+	];
+
+	it("measures system, tool and turn characters", () => {
+		const chars = measureSlots(transcript);
+		expect(chars.system).toBe(500);
+		expect(chars.tools).toBe(JSON.stringify([{ name: "read" }]).length);
+		expect(chars.turns).toBe(600);
+	});
+
+	it("scales to the reported token total exactly", () => {
+		const tokens = slotsToTokens({ system: 500, tools: 100, turns: 400 }, 250);
+		expect(tokens.system + tokens.tools + tokens.turns).toBe(250);
+		expect(tokens.system).toBeGreaterThan(tokens.turns);
+	});
+
+	it("estimates at 4 characters per token without a total", () => {
+		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 })).toEqual({ system: 100, tools: 10, turns: 0 });
+	});
+});
+
+describe("timings", () => {
+	it("reads llama.cpp timings from the final chunk", () => {
+		expect(
+			extractTimings({
+				choices: [],
+				timings: { prompt_n: 120, prompt_ms: 85.5, cache_n: 9000, predicted_per_second: 57.3 },
+			}),
+		).toEqual({
+			promptTokens: 120,
+			promptMs: 85.5,
+			cachedTokens: 9000,
+			predictedTokens: undefined,
+			tokensPerSecond: 57.3,
+		});
+	});
+
+	it("returns undefined for chunks without timings", () => {
+		expect(extractTimings({ choices: [{ delta: { content: "hi" } }] })).toBeUndefined();
+		expect(extractTimings("text")).toBeUndefined();
+		expect(extractTimings({ timings: {} })).toBeUndefined();
+	});
+});
+
+describe("log", () => {
+	it("appends JSONL by UTC day and reads it back", async () => {
+		const log = new TelemetryLog(join(dir, "t"));
+		await log.append({ t: "2026-12-10T03:00:00Z", ev: "session", session: "s1", kind: "start" });
+		await log.append({ t: "2026-12-10T03:00:01Z", ev: "session", session: "s1", kind: "compaction" });
+		const records = await log.readRecent(1);
+		expect(records.map((r) => r.ev === "session" && r.kind)).toEqual(["start", "compaction"]);
+		expect(fileForDate(join(dir, "t"), new Date("2026-12-10T03:00:00Z"))).toMatch(/2026-12-10\.jsonl$/);
+	});
+
+	it("prunes files older than the retention window", async () => {
+		const log = new TelemetryLog(dir);
+		await writeFile(join(dir, "2026-10-01.jsonl"), "");
+		await writeFile(join(dir, "2026-12-09.jsonl"), "");
+		await writeFile(join(dir, "notes.txt"), "");
+		expect(await log.prune(30, new Date("2026-12-10T00:00:00Z"))).toBe(1);
+		expect((await readdir(dir)).sort()).toEqual(["2026-12-09.jsonl", "notes.txt"]);
+	});
+
+	it("skips corrupt lines", async () => {
+		await writeFile(
+			join(dir, "2026-12-10.jsonl"),
+			'{"ev":"session","session":"s","kind":"start","t":"x"}\n{"broken\n',
+		);
+		expect(await new TelemetryLog(dir).readRecent(1)).toHaveLength(1);
+	});
+});
+
+describe("stats", () => {
+	it("summarizes calls, cache hits and tools for one session", () => {
+		const call = (prompt: number, cached: number) => ({
+			t: "x",
+			ev: "call" as const,
+			session: "s1",
+			model: "m",
+			slots: { system: 1000, tools: 500, turns: prompt - 1500 },
+			prompt,
+			cached,
+			out: 100,
+			pp_ms: 50,
+			tps: 60,
+		});
+		const records = [
+			call(4000, 0),
+			call(6000, 4000),
+			{
+				t: "x",
+				ev: "tool" as const,
+				session: "s1",
+				tool: "read",
+				source: "builtin",
+				ok: true,
+				out_chars: 2000,
+			},
+			{
+				t: "x",
+				ev: "tool" as const,
+				session: "s1",
+				tool: "read",
+				source: "builtin",
+				ok: false,
+				out_chars: 100,
+			},
+			{ t: "x", ev: "session" as const, session: "s1", kind: "compaction" },
+			call(9999, 9999),
+		];
+		records[5].session = "other";
+		const s = summarizeSession(records, "s1");
+		expect(s.calls).toBe(2);
+		expect(s.avgPrompt).toBe(5000);
+		expect(s.maxPrompt).toBe(6000);
+		expect(s.cacheHitRate).toBeCloseTo(0.4);
+		expect(s.tools).toEqual([{ name: "read", calls: 2, failures: 1, avgOutChars: 1050 }]);
+		expect(s.compactions).toBe(1);
+		expect(formatSummary(s)).toContain("Cache hit rate: 40%");
+	});
+});

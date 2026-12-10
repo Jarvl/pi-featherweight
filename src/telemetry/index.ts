@@ -1,0 +1,148 @@
+/**
+ * Telemetry module: logs one JSONL line per model call, tool call and session
+ * event to local daily files. Hooks only; adds nothing to the model's context.
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Settings } from "../settings.ts";
+import { settingsForModel } from "../settings.ts";
+import { TelemetryLog } from "./log.ts";
+import { measureSlots, type SlotSizes, slotsToTokens } from "./slots.ts";
+import { formatSummary, latestSession, summarizeSession } from "./stats.ts";
+import { extractTimings, type LlamaTimings } from "./timings.ts";
+
+interface PendingCall {
+	startedAt: number;
+	slotChars?: SlotSizes;
+	timings?: LlamaTimings;
+}
+
+function resultChars(result: unknown): number {
+	if (!result || typeof result !== "object") return 0;
+	const content = (result as { content?: unknown }).content;
+	if (!Array.isArray(content)) return JSON.stringify(result).length;
+	return content.reduce<number>((n, part) => {
+		const text = (part as { text?: unknown })?.text;
+		return n + (typeof text === "string" ? text.length : 0);
+	}, 0);
+}
+
+export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
+	const cfg = settings.telemetry;
+	const log = new TelemetryLog(cfg.dir, (err) =>
+		console.error(`[featherweight] telemetry write failed: ${err.message}`),
+	);
+	let session = "unknown";
+	let pending: PendingCall | undefined;
+	const toolSources = new Map<string, string>();
+
+	const now = () => new Date().toISOString();
+
+	const refreshToolSources = () => {
+		toolSources.clear();
+		for (const tool of pi.getAllTools()) toolSources.set(tool.name, tool.sourceInfo?.source ?? "unknown");
+	};
+
+	pi.registerCommand("fw-stats", {
+		description: "Show pi-featherweight telemetry for this session (or the last one)",
+		handler: async (_args, ctx) => {
+			// ui.notify is not shown outside the interactive UI (print mode), so fall back to stdout.
+			const show = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.log(text));
+			await log.flush();
+			const records = await log.readRecent(2);
+			const target = records.some((r) => r.session === session) ? session : latestSession(records);
+			if (!target) {
+				show(`No telemetry recorded yet in ${cfg.dir}`);
+				return;
+			}
+			show(formatSummary(summarizeSession(records, target)));
+		},
+	});
+
+	if (!cfg.enabled) return;
+
+	pi.on("session_start", async (event, ctx) => {
+		session = ctx.sessionManager.getSessionId();
+		refreshToolSources();
+		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
+		void log.append({
+			t: now(),
+			ev: "session",
+			session,
+			kind: "start",
+			detail: { reason: event.reason, model: ctx.model?.id, window },
+		});
+		void log.prune(cfg.retentionDays).catch(() => {});
+	});
+
+	pi.on("turn_start", () => {
+		pending = { startedAt: Date.now() };
+	});
+
+	pi.on("context_with_system", (event) => {
+		if (!pending) pending = { startedAt: Date.now() };
+		pending.slotChars = measureSlots(event.messages);
+		return undefined;
+	});
+
+	pi.on("provider_stream_event", (event) => {
+		const timings = extractTimings(event.data);
+		if (timings && pending) pending.timings = timings;
+	});
+
+	pi.on("message_end", (event, ctx) => {
+		const msg = event.message;
+		if (msg.role !== "assistant") return;
+		const usage = msg.usage;
+		// pi-ai reports prompt tokens split into uncached `input`, `cacheRead` and `cacheWrite`.
+		const prompt = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+		const call = pending ?? { startedAt: Date.now() };
+		pending = undefined;
+		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
+		void log.append({
+			t: now(),
+			ev: "call",
+			session,
+			model: msg.model,
+			window,
+			slots: slotsToTokens(call.slotChars ?? { system: 0, tools: 0, turns: 0 }, prompt || undefined),
+			prompt,
+			cached: call.timings?.cachedTokens ?? usage?.cacheRead ?? 0,
+			out: usage?.output ?? 0,
+			// llama.cpp counts thinking inside output tokens and reports 0 here, so only log a real split.
+			reasoning: usage?.reasoning || undefined,
+			pp_ms: call.timings?.promptMs,
+			tps: call.timings?.tokensPerSecond,
+			wall_ms: Date.now() - call.startedAt,
+			stop: msg.stopReason,
+		});
+	});
+
+	pi.on("tool_execution_end", (event) => {
+		if (!toolSources.has(event.toolName)) refreshToolSources();
+		void log.append({
+			t: now(),
+			ev: "tool",
+			session,
+			tool: event.toolName,
+			source: toolSources.get(event.toolName) ?? "unknown",
+			ok: !event.isError,
+			ms: event.durationMs,
+			out_chars: resultChars(event.result),
+		});
+	});
+
+	pi.on("session_compact", (event) => {
+		void log.append({
+			t: now(),
+			ev: "session",
+			session,
+			kind: "compaction",
+			detail: { reason: event.reason },
+		});
+	});
+
+	pi.on("session_shutdown", async () => {
+		await log.flush();
+	});
+}
