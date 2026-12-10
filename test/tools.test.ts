@@ -181,6 +181,28 @@ describe("allowlist and catalog hooks", () => {
 		expect(pi.active()).not.toContain("mcp__jira__search_issues");
 	});
 
+	it("loads only matches that score close enough to the best one", async () => {
+		const settings = mergeSettings(DEFAULT_SETTINGS, {});
+		const pi = fakePi([
+			...BUILTINS,
+			{ name: "web_search", description: "Search the web and return result pages", exposure: "deferred" },
+			{
+				name: "list_mcp_resources",
+				description:
+					"Lists resources provided by MCP servers, such as files or database schemas. Prefer resources over web search when possible.",
+				exposure: "deferred",
+			},
+		]);
+		registerTools(pi.api, settings);
+		await pi.emit("session_start", { reason: "startup" });
+		const result = (await pi.tools.get("tool_search")?.execute?.("id", { query: "search the web" })) as {
+			details: { loaded: string[]; matches: string[] };
+		};
+		expect(result.details.loaded).toEqual(["web_search"]);
+		expect(result.details.matches).toEqual(["list_mcp_resources"]);
+		expect(pi.active()).not.toContain("list_mcp_resources");
+	});
+
 	it("finds community tools the allowlist turned off, but never hidden tools", async () => {
 		const { pi, run } = setup();
 		await pi.emit("session_start", { reason: "startup" });

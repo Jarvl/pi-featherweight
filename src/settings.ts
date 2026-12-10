@@ -31,6 +31,11 @@ export interface ToolSettings {
 	/** Most matches one catalog search lists (loaded or not). */
 	maxResults: number;
 	/**
+	 * A match is loaded only if its score is at least this fraction of the best match's score.
+	 * Weaker matches are listed but not loaded. Relative, because raw BM25 scores depend on the query.
+	 */
+	minRelativeScore: number;
+	/**
 	 * A tool loaded by the catalog is unloaded after this many turns without a call. Unloading runs on
 	 * the same turn as a masking batch. 0 never unloads.
 	 */
@@ -80,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
 		maxLoad: 3,
 		maxResults: 6,
+		minRelativeScore: 0.25,
 		idleTurns: 10,
 	},
 	masking: {

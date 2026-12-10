@@ -65,8 +65,12 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 			const candidates = searchable(pi.getAllTools(), active);
 			const ranked = rankTools(query, candidates.map(searchDocument), cfg.maxResults);
 			const byName = new Map(candidates.map((t) => [t.name, t]));
-			const toLoad = ranked.slice(0, Math.max(0, cfg.maxLoad)).map((m) => m.name);
-			const rest = ranked.slice(toLoad.length).map((m) => m.name);
+			const cutoff = (ranked[0]?.score ?? 0) * cfg.minRelativeScore;
+			const toLoad = ranked
+				.filter((m) => m.score >= cutoff)
+				.slice(0, Math.max(0, cfg.maxLoad))
+				.map((m) => m.name);
+			const rest = ranked.map((m) => m.name).filter((name) => !toLoad.includes(name));
 
 			for (const name of toLoad) {
 				loaded.add(name);

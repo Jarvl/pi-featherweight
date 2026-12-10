@@ -170,7 +170,9 @@ describe("idle unloading", () => {
 	];
 
 	const setup = (overrides: Parameters<typeof mergeSettings<typeof DEFAULT_SETTINGS>>[1] = {}) => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, overrides);
+		// Load every match, so these tests do not depend on ranking scores.
+		const base = mergeSettings(DEFAULT_SETTINGS, { tools: { minRelativeScore: 0 } });
+		const settings = mergeSettings(base, overrides);
 		const pi = fakePi([{ name: "read", description: "Read a file" }, ...MCP]);
 		const bus = new EventBus();
 		const unloads: string[][] = [];
