@@ -8,6 +8,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadSettings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
+import { registerTools } from "./tools/index.ts";
 
 export default function featherweight(pi: ExtensionAPI): void {
 	const { settings, error } = loadSettings();
@@ -16,5 +17,6 @@ export default function featherweight(pi: ExtensionAPI): void {
 			ctx.ui.notify(`[featherweight] ${error}; using defaults`, "warning"),
 		);
 	}
+	registerTools(pi, settings);
 	registerTelemetry(pi, settings);
 }

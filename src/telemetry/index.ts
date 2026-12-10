@@ -6,6 +6,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Settings } from "../settings.ts";
 import { settingsForModel } from "../settings.ts";
+import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
 import { measureSlots, type SlotSizes, slotsToTokens } from "./slots.ts";
 import { formatSummary, latestSession, summarizeSession } from "./stats.ts";
@@ -27,6 +28,11 @@ function resultChars(result: unknown): number {
 	}, 0);
 }
 
+function loadedTools(result: unknown): string[] | undefined {
+	const loaded = (result as { details?: { loaded?: unknown } } | undefined)?.details?.loaded;
+	return Array.isArray(loaded) && loaded.every((x) => typeof x === "string") ? loaded : undefined;
+}
+
 export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 	const cfg = settings.telemetry;
 	const log = new TelemetryLog(cfg.dir, (err) =>
@@ -37,6 +43,25 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 	const toolSources = new Map<string, string>();
 
 	const now = () => new Date().toISOString();
+
+	/** Logs the declared tool set when it differs from the last one logged. */
+	let lastToolset = "";
+	const logToolsetIfChanged = () => {
+		const active = pi.getActiveTools();
+		const key = [...active].sort().join(",");
+		if (key === lastToolset) return;
+		lastToolset = key;
+		const all = new Map(pi.getAllTools().map((t) => [t.name, t]));
+		const tools = active.map((name) => {
+			const tool = all.get(name);
+			return {
+				name,
+				tokens: tool ? schemaTokens(tool) : 0,
+				source: tool?.sourceInfo?.source ?? "unknown",
+			};
+		});
+		void log.append({ t: now(), ev: "toolset", session, tools });
+	};
 
 	const refreshToolSources = () => {
 		toolSources.clear();
@@ -50,7 +75,10 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 			const show = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.log(text));
 			await log.flush();
 			const records = await log.readRecent(2);
-			const target = records.some((r) => r.session === session) ? session : latestSession(records);
+			// Prefer this session once it has made a call; otherwise (a fresh session, or print mode)
+			// show the most recent session that did.
+			const hasCalls = records.some((r) => r.session === session && r.ev === "call");
+			const target = hasCalls ? session : latestSession(records);
 			if (!target) {
 				show(`No telemetry recorded yet in ${cfg.dir}`);
 				return;
@@ -63,6 +91,7 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 
 	pi.on("session_start", async (event, ctx) => {
 		session = ctx.sessionManager.getSessionId();
+		lastToolset = "";
 		refreshToolSources();
 		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
 		void log.append({
@@ -80,6 +109,8 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 	});
 
 	pi.on("context_with_system", (event) => {
+		// The tool set is final for this call once the context is built, after other modules' hooks.
+		logToolsetIfChanged();
 		if (!pending) pending = { startedAt: Date.now() };
 		pending.slotChars = measureSlots(event.messages);
 		return undefined;
@@ -129,6 +160,7 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 			ok: !event.isError,
 			ms: event.durationMs,
 			out_chars: resultChars(event.result),
+			loaded: loadedTools(event.result),
 		});
 	});
 

@@ -14,6 +14,24 @@ export interface TelemetrySettings {
 	retentionDays: number;
 }
 
+export interface ToolSettings {
+	/**
+	 * Enables the allowlist. When off, pi's own tool selection is left alone and the catalog
+	 * search tool is not registered.
+	 */
+	enabled: boolean;
+	/**
+	 * Tools declared to the model in every session. Exact names, or patterns where `*` matches any
+	 * characters (for example "mcp__github__search_*"). Every other tool stays off until the catalog
+	 * search loads it.
+	 */
+	allow: string[];
+	/** Most tools one catalog search loads. */
+	maxLoad: number;
+	/** Most matches one catalog search lists (loaded or not). */
+	maxResults: number;
+}
+
 /** Settings that depend on the active model, keyed by model id under `models`. */
 export interface ModelSettings {
 	/** Overrides the context window reported by pi's models.json. */
@@ -22,6 +40,7 @@ export interface ModelSettings {
 
 export interface Settings {
 	telemetry: TelemetrySettings;
+	tools: ToolSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -33,6 +52,12 @@ export const DEFAULT_SETTINGS: Settings = {
 		enabled: true,
 		dir: join(DATA_DIR, "telemetry"),
 		retentionDays: 30,
+	},
+	tools: {
+		enabled: true,
+		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
+		maxLoad: 3,
+		maxResults: 6,
 	},
 	modelDefaults: {},
 	models: {},

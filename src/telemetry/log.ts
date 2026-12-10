@@ -34,6 +34,17 @@ export interface ToolRecord {
 	ms?: number;
 	/** Size of the result text in characters. */
 	out_chars: number;
+	/** Tools a catalog search loaded. */
+	loaded?: string[];
+}
+
+/** The tools declared to the model, logged at session start and whenever the set changes. */
+export interface ToolsetRecord {
+	t: string;
+	ev: "toolset";
+	session: string;
+	/** Each declared tool with its estimated schema tokens and source package. */
+	tools: { name: string; tokens: number; source: string }[];
 }
 
 /** Session-level events: start, compaction, and so on. */
@@ -45,7 +56,7 @@ export interface SessionRecord {
 	detail?: Record<string, unknown>;
 }
 
-export type TelemetryRecord = CallRecord | ToolRecord | SessionRecord;
+export type TelemetryRecord = CallRecord | ToolRecord | SessionRecord | ToolsetRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
