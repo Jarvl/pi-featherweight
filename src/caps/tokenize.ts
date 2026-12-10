@@ -9,6 +9,13 @@ export interface TokenModel {
 	baseUrl?: string;
 }
 
+/** The provider's request auth, as pi resolves it for chat requests. Never logged. */
+export interface RequestAuth {
+	apiKey?: string;
+	headers?: Record<string, string | null | undefined>;
+	baseUrl?: string;
+}
+
 export type CountTokens = (text: string) => Promise<number | undefined>;
 
 /** The server root for a model's OpenAI-style base URL (`http://host:port/v1` → `http://host:port`). */
@@ -21,21 +28,37 @@ const RETRY_AFTER_MS = 5 * 60 * 1000;
 
 export function tokenCounter(
 	model: TokenModel | undefined,
-	opts: { timeoutMs?: number; fetchImpl?: typeof fetch; failures?: Map<string, number> } = {},
+	opts: {
+		timeoutMs?: number;
+		fetchImpl?: typeof fetch;
+		failures?: Map<string, number>;
+		/** Resolves the provider's API key and headers, so a server that requires a key accepts the call. */
+		auth?: () => Promise<RequestAuth | undefined>;
+	} = {},
 ): CountTokens {
 	const fetchImpl = opts.fetchImpl ?? fetch;
 	const failures = opts.failures ?? sharedFailures;
 	const timeoutMs = opts.timeoutMs ?? 3000;
 	return async (text) => {
-		if (!model?.baseUrl) return undefined;
-		const root = serverRoot(model.baseUrl);
+		let auth: RequestAuth | undefined;
+		try {
+			auth = await opts.auth?.();
+		} catch {
+			auth = undefined;
+		}
+		const baseUrl = auth?.baseUrl ?? model?.baseUrl;
+		if (!baseUrl) return undefined;
+		const root = serverRoot(baseUrl);
 		const failedAt = failures.get(root);
 		if (failedAt !== undefined && Date.now() - failedAt < RETRY_AFTER_MS) return undefined;
+		const headers: Record<string, string> = { "content-type": "application/json" };
+		for (const [k, v] of Object.entries(auth?.headers ?? {})) if (typeof v === "string") headers[k] = v;
+		if (auth?.apiKey) headers.authorization = `Bearer ${auth.apiKey}`;
 		try {
 			const res = await fetchImpl(`${root}/tokenize`, {
 				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ model: model.id, content: text, add_special: false }),
+				headers,
+				body: JSON.stringify({ model: model?.id, content: text, add_special: false }),
 				signal: AbortSignal.timeout(timeoutMs),
 			});
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);

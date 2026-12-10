@@ -48,6 +48,44 @@ describe("tokenCounter", () => {
 		expect(await tokenCounter(undefined)("a")).toBeUndefined();
 	});
 
+	it("sends the provider's API key and headers that pi resolves", async () => {
+		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tokens: [1] })));
+		const counter = tokenCounter(
+			{ id: "m", baseUrl: "http://ignored/v1" },
+			{
+				fetchImpl: fetchImpl as never,
+				failures: new Map(),
+				auth: async () => ({
+					apiKey: "sk-test",
+					headers: { "x-extra": "1" },
+					baseUrl: "http://0.0.0.0:9931/v1",
+				}),
+			},
+		);
+		expect(await counter("a")).toBe(1);
+		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("http://0.0.0.0:9931/tokenize");
+		expect(init.headers).toMatchObject({ authorization: "Bearer sk-test", "x-extra": "1" });
+	});
+
+	it("still tries without a key when resolving auth fails", async () => {
+		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tokens: [1, 2] })));
+		const counter = tokenCounter(
+			{ id: "m", baseUrl: "http://h/v1" },
+			{
+				fetchImpl: fetchImpl as never,
+				failures: new Map(),
+				auth: async () => {
+					throw new Error("no auth");
+				},
+			},
+		);
+		expect(await counter("a")).toBe(2);
+		expect((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].headers).not.toHaveProperty(
+			"authorization",
+		);
+	});
+
 	it("finds the server root", () => {
 		expect(serverRoot("http://h:1/v1/")).toBe("http://h:1");
 		expect(serverRoot("http://h:1")).toBe("http://h:1");
@@ -134,6 +172,25 @@ describe("caps hook with real counts", () => {
 			ctx,
 		);
 		expect(counter).not.toHaveBeenCalled();
+	});
+
+	it("resolves auth for the current model through pi's model registry", async () => {
+		const pi = fakePi();
+		const getApiKeyAndHeaders = vi.fn(async () => ({ ok: true as const, apiKey: "sk-test" }));
+		let seen: unknown;
+		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } }), undefined, {
+			counter: (_model, auth) => async (text) => {
+				seen = await auth();
+				return qwenLike(text);
+			},
+		});
+		const [handler] = pi.handlers.get("tool_result") ?? [];
+		await handler?.(
+			{ toolName: "bash", toolCallId: "b", input: {}, content: [{ type: "text", text: numbers(400) }] },
+			{ ...ctx, modelRegistry: { getApiKeyAndHeaders } },
+		);
+		expect(getApiKeyAndHeaders).toHaveBeenCalledWith(ctx.model);
+		expect(seen).toEqual({ apiKey: "sk-test", headers: undefined, baseUrl: undefined });
 	});
 
 	it("falls back to 4 characters per token when counting fails", async () => {

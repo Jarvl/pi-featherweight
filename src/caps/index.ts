@@ -5,7 +5,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { EventBus } from "../events.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import {
@@ -19,9 +19,11 @@ import {
 	readNote,
 	tailNote,
 } from "./cap.ts";
-import { type CountTokens, type TokenModel, tokenCounter } from "./tokenize.ts";
+import { type CountTokens, type RequestAuth, type TokenModel, tokenCounter } from "./tokenize.ts";
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
+
+type AuthContext = Pick<ExtensionContext, "model" | "modelRegistry">;
 
 /** Tools whose output ends with what matters most. */
 const TAIL_TOOLS = new Set(["bash", "powershell"]);
@@ -31,7 +33,7 @@ const withNote = (c: CappedText, note: string, tail: boolean) =>
 
 export interface CapsOptions {
 	/** Builds the token counter for a model; tests replace it. */
-	counter?: (model: TokenModel | undefined) => CountTokens;
+	counter?: (model: TokenModel | undefined, auth: () => Promise<RequestAuth | undefined>) => CountTokens;
 }
 
 export function registerCaps(
@@ -40,7 +42,14 @@ export function registerCaps(
 	bus?: EventBus,
 	opts: CapsOptions = {},
 ): void {
-	const counterFor = opts.counter ?? ((model) => tokenCounter(model));
+	const makeCounter = opts.counter ?? ((model, auth) => tokenCounter(model, { auth }));
+	// Use the same API key and headers pi sends with chat requests to this model.
+	const counterFor = (ctx: AuthContext) =>
+		makeCounter(ctx.model, async () => {
+			if (!ctx.model || !ctx.modelRegistry) return undefined;
+			const r = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+			return r.ok ? { apiKey: r.apiKey, headers: r.headers, baseUrl: r.baseUrl } : undefined;
+		});
 	const cfg = settings.caps;
 	if (!cfg.enabled) return;
 	let session = "unknown";
@@ -60,7 +69,7 @@ export function registerCaps(
 		const tail = TAIL_TOOLS.has(event.toolName);
 		const cut = tail ? capTail : capHead;
 		// Count real tokens with llama.cpp; if that fails, fall back to 4 characters per token.
-		const fit = await fitTokens(full, maxTokens, counterFor(ctx.model), cut);
+		const fit = await fitTokens(full, maxTokens, counterFor(ctx), cut);
 		const capped = fit ? fit.capped : cut(full, charsFor(maxTokens));
 		if (!capped) return undefined;
 
@@ -106,7 +115,7 @@ export function registerCaps(
 		const chars = files.reduce((n, f) => n + f.content.length, 0);
 		if (chars <= maxTokens) return undefined;
 		const result =
-			(await capContextFilesTokens(files, maxTokens, counterFor(ctx.model))) ??
+			(await capContextFilesTokens(files, maxTokens, counterFor(ctx))) ??
 			capContextFiles(files, charsFor(maxTokens));
 		if (result.cut === 0) return undefined;
 		// Collections are mutable; pi rebuilds the prompt sections from them.
