@@ -23,8 +23,9 @@ export interface SessionSummary {
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
-/** The id of the session with the most recent record, if any. */
+/** The id of the most recent session that made a model call, or else of the latest record. */
 export function latestSession(records: readonly TelemetryRecord[]): string | undefined {
+	for (let i = records.length - 1; i >= 0; i--) if (records[i]?.ev === "call") return records[i]?.session;
 	return records.at(-1)?.session;
 }
 

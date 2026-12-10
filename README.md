@@ -41,6 +41,12 @@ npm install
 pi install ./
 ```
 
+pi-featherweight replaces pi's built-in `tool_search`, so turn the built-in one off to skip a warning at startup. Add this to `~/.pi/agent/settings.json` (or run `pi config` and turn off `tool-search` under Built-in):
+
+```json
+{ "extensions": ["-builtin:tool-search"] }
+```
+
 Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, and catalog searches.
 
 ## Settings

@@ -75,7 +75,10 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings): void {
 			const show = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.log(text));
 			await log.flush();
 			const records = await log.readRecent(2);
-			const target = records.some((r) => r.session === session) ? session : latestSession(records);
+			// Prefer this session once it has made a call; otherwise (a fresh session, or print mode)
+			// show the most recent session that did.
+			const hasCalls = records.some((r) => r.session === session && r.ev === "call");
+			const target = hasCalls ? session : latestSession(records);
 			if (!target) {
 				show(`No telemetry recorded yet in ${cfg.dir}`);
 				return;
