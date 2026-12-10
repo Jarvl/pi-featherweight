@@ -1,4 +1,4 @@
-import type { CallRecord, SessionRecord, TelemetryRecord, ToolRecord } from "./log.ts";
+import type { CallRecord, SessionRecord, TelemetryRecord, ToolRecord, ToolsetRecord } from "./log.ts";
 
 export interface SessionSummary {
 	session: string;
@@ -14,6 +14,11 @@ export interface SessionSummary {
 	totalOut: number;
 	tools: { name: string; calls: number; failures: number; avgOutChars: number }[];
 	compactions: number;
+	/** The latest declared tool set, largest schema first. */
+	toolset?: { name: string; tokens: number }[];
+	searches: number;
+	/** Tools the catalog loaded this session, in order. */
+	loaded: string[];
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -28,6 +33,8 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const calls = mine.filter((r): r is CallRecord => r.ev === "call");
 	const tools = mine.filter((r): r is ToolRecord => r.ev === "tool");
 	const sessionEvents = mine.filter((r): r is SessionRecord => r.ev === "session");
+	const toolsets = mine.filter((r): r is ToolsetRecord => r.ev === "toolset");
+	const searches = tools.filter((t) => t.tool === "tool_search");
 
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
 	const cachedTotal = calls.reduce((a, c) => a + c.cached, 0);
@@ -60,6 +67,12 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			}))
 			.sort((a, b) => b.calls - a.calls),
 		compactions: sessionEvents.filter((e) => e.kind === "compaction").length,
+		toolset: toolsets
+			.at(-1)
+			?.tools.map(({ name, tokens }) => ({ name, tokens }))
+			.sort((a, b) => b.tokens - a.tokens),
+		searches: searches.length,
+		loaded: searches.flatMap((t) => t.loaded ?? []),
 	};
 }
 
@@ -83,6 +96,15 @@ export function formatSummary(s: SessionSummary): string {
 			const fail = t.failures ? `, ${t.failures} failed` : "";
 			lines.push(`  ${t.name}: ${t.calls} calls${fail}, avg output ${t.avgOutChars} chars`);
 		}
+	}
+	if (s.toolset?.length) {
+		const total = s.toolset.reduce((n, t) => n + t.tokens, 0);
+		lines.push(`Declared tools: ${s.toolset.length}, about ${total} tokens of schemas`);
+		lines.push(`  ${s.toolset.map((t) => `${t.name} ~${t.tokens}`).join(", ")}`);
+	}
+	if (s.searches > 0) {
+		const loaded = s.loaded.length ? s.loaded.join(", ") : "none";
+		lines.push(`Catalog: ${s.searches} searches, loaded ${loaded}`);
 	}
 	return lines.join("\n");
 }

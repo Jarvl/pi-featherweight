@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** early. Only the telemetry module is built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry and the tool allowlist and catalog are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -25,7 +25,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Observation masking | Replaces old tool output with short pointers, in batches | None (hook) |
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
-| Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 200 tokens |
+| Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
 | Repair and loop guard | Fixes malformed tool calls, stops repeated ones | None (hook) |
 | Completion gate | Runs the repo's typecheck, lint and tests before "done" | Failures only |
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
@@ -41,7 +41,7 @@ npm install
 pi install ./
 ```
 
-Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed and tool usage.
+Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, and catalog searches.
 
 ## Settings
 
@@ -54,11 +54,19 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "dir": "~/.pi/featherweight/telemetry",
     "retentionDays": 30
   },
+  "tools": {
+    "enabled": true,
+    "allow": ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
+    "maxLoad": 3,
+    "maxResults": 6
+  },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768 }
   }
 }
 ```
+
+`tools.allow` is the only set of tools the model sees at the start of a session. Every other tool, including tools from community packages and MCP servers, stays off until the model finds it with `tool_search`, which loads up to `maxLoad` matches for the rest of the session. See [docs/mcp.md](docs/mcp.md) for MCP servers.
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
 

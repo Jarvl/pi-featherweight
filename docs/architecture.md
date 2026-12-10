@@ -154,13 +154,15 @@ Tool descriptions are terse, and the system prompt holds 12 rules or fewer. Ever
 
 You can install any number of public pi packages and MCP servers, and the model still sees one search tool until it needs one of them.
 
-1. **Index on startup.** In `session_start`, `pi.getAllTools()` returns every registered tool with its name, description, parameters and source package. The catalog indexes these together with the MCP adapter's tool metadata, then disables everything not on the allowlist.
-2. **One search tool.** The model searches the catalog for any capability, MCP or community.
-3. **Activate on first use.** A community tool the model picks is turned on with `pi.setActiveTools()` for the rest of the session. It becomes a real tool with a full schema, so llama.cpp can constrain its arguments. MCP tools are called through the adapter's `mcp` tool.
+pi 1.8 connects MCP servers itself (`~/.pi/agent/mcp.json`) and registers each server tool as `mcp__<server>__<tool>`. A server with `deferred` exposure stays out of the prompt until a search loads it, so no separate MCP adapter is needed. pi's own `tool_search` only reaches `deferred` and `codemode` tools, though, and tools from community packages are declared as soon as they are installed. The catalog closes that gap:
+
+1. **Allowlist on startup.** In `session_start`, everything that is not on the allowlist is turned off with `pi.setActiveTools()`, including community tools.
+2. **One search tool.** The catalog registers its own `tool_search`, replacing pi's under the same name so pi's MCP support still turns it on for deferred servers. It ranks every tool that is off (deferred and codemode MCP tools, and community tools the allowlist turned off) with BM25 over names, descriptions and parameters.
+3. **Activate on first use.** The best few matches (3 by default) are turned on for the rest of the session and listed with one-line signatures. Further matches are listed but not loaded. A loaded tool is a real tool with a full schema, so llama.cpp can constrain its arguments.
 4. **One cache break per activation.** The tool list changes once; after that the prefix is stable again.
 5. **Back to the catalog next session**, unless the promotion thresholds put the tool on the allowlist.
 
-The active set is enforced at three points: `session_start`, re-applied in `before_agent_start` on every turn (in case another extension re-enables its tools), and a final filter in `before_provider_request` that drops any unapproved tool from the payload and logs which package added it.
+The active set is enforced at `session_start` and re-applied in `before_agent_start` and `turn_start` (in case a package or MCP server registers or re-enables tools later). It only calls `setActiveTools()` when the set has drifted, so a steady session never breaks the cache. Telemetry logs the declared set with each tool's schema size whenever it changes. A final filter in `before_provider_request` is planned if telemetry shows tools slipping through between turns.
 
 Two protections apply to community packages:
 
@@ -169,9 +171,9 @@ Two protections apply to community packages:
 
 ### Tool lifecycle
 
-Every MCP and community tool starts in the catalog and is promoted to a direct tool only when telemetry shows the proxy is costing more than the tool's schema would. Within a session, three mechanisms keep a searched tool usable without searching again:
+Every MCP and community tool starts in the catalog and is promoted to the allowlist only when telemetry shows that searching for it costs more than its schema would. Within a session, three mechanisms keep a searched tool usable without searching again:
 
-- **Actions survive masking.** Masking keeps the model's own calls and replaces only the results, so an earlier `mcp({tool, args})` call stays in context for the model to copy.
+- **Actions survive masking.** Masking keeps the model's own calls and replaces only the results, so an earlier call to a loaded tool stays in context for the model to copy.
 - **Masked search results keep a signature.** The placeholder keeps a one-line signature per tool, such as `jira_search(query, project?, max_results?)`.
 - **The handoff note carries a "Tools in use" list.** The harness builds it from telemetry, not the model. It includes proxied tools with at least one successful call in the session, most recent first, capped at about 8 tools or 200 tokens. It leaves out core and promoted tools, tools only searched for, tools whose calls all failed, and skills. A tool not called since the previous handoff drops off at the next one.
 
@@ -240,7 +242,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows.
 4. **Lean tool interface, tool-call repair and the repetition guard.**
 5. **Completion gate.**
-6. **Allowlist and integrations:** skills for common CLIs, then the tool catalog and MCP proxy.
+6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
 7. **Speed extras and the lessons file:** side-model jobs, the `/big` command, and itemized lessons.
 
 ## Sources
@@ -248,5 +250,5 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 - [pi extension API docs](https://app.unpkg.com/@earendil-works/pi-coding-agent@0.83.0/files/docs/extensions.md)
 - [pi README](https://unpkg.com/@earendil-works/pi-coding-agent@0.83.0/README.md)
 - [little-coder](https://github.com/itayinbarr/little-coder): small-model extensions built on pi
-- [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter): MCP proxy tool and lazy servers
+- [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter): MCP proxy tool and lazy servers (superseded by pi 1.8's built-in MCP support)
 - [Coding agent on a 6 GB GPU](https://blog.wiseprobe.io/posts/coding-agent-6gb-laptop-gpu-4b-model/)
