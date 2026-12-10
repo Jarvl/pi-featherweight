@@ -34,6 +34,10 @@ Each server tool becomes `mcp__<server>__<tool>`. Its exposure decides what it c
 
 `autoEnableCodemode: false` stops pi from turning on `codemode` when a server connects. `toolExposure` hides tools you never want the model to reach.
 
+## When a server's tools never show up
+
+If a server fails to connect, for example because an API key it reads from an environment variable isn't set in the shell pi runs in, pi shows no message during the session. `tool_search` just finds nothing from that server and may fall back to other tools. Run `pi mcp list` to see each server's connection state and error.
+
 ## Keeping a tool always on
 
 If you use one MCP tool in almost every session, add it to the allowlist in `~/.pi/featherweight/settings.json` instead of changing its exposure. Patterns work too:
