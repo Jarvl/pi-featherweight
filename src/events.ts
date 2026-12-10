@@ -8,6 +8,8 @@ export interface FeatherweightEvents {
 	mask: { boundary: number; hidden: number; savedChars: number };
 	/** Tools unloaded after sitting idle. */
 	unload: { tools: string[]; idleTurns: number };
+	/** A tool result was cut to the output cap. */
+	cap: { tool: string; fromChars: number; toChars: number };
 }
 
 type Listener<T> = (payload: T) => void;

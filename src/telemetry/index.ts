@@ -100,6 +100,16 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			saved: Math.round(e.savedChars / 4),
 		});
 	});
+	bus?.on("cap", (e) => {
+		void log.append({
+			t: now(),
+			ev: "cap",
+			session,
+			tool: e.tool,
+			from: Math.round(e.fromChars / 4),
+			to: Math.round(e.toChars / 4),
+		});
+	});
 	bus?.on("unload", (e) => {
 		void log.append({ t: now(), ev: "unload", session, tools: e.tools });
 	});

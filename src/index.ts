@@ -6,6 +6,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerAnchor } from "./anchor/index.ts";
+import { registerCaps } from "./caps/index.ts";
 import { EventBus } from "./events.ts";
 import { registerMasking } from "./masking/index.ts";
 import { loadSettings } from "./settings.ts";
@@ -21,6 +23,9 @@ export default function featherweight(pi: ExtensionAPI): void {
 	}
 	const bus = new EventBus();
 	registerTools(pi, settings, bus);
+	registerCaps(pi, settings, bus);
 	registerMasking(pi, settings, bus);
+	// The anchor must be the last context handler, so it lands after every other change.
+	registerAnchor(pi, settings);
 	registerTelemetry(pi, settings, bus);
 }

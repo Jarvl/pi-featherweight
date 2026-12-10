@@ -75,7 +75,7 @@ Each model call is assembled from most stable to least stable, so the cached pre
 1. **Stable prefix:** system prompt, active tool schemas, skill index, capped AGENTS.md and top lessons. This changes only between sessions, or once when a catalog tool is activated.
 2. **Handoff note**, if a compaction has happened.
 3. **Working turns:** messages and tool results since the last handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line placeholder that points to the saved output file.
-4. **Tail anchor:** the task near-verbatim, the plan with each step's state, the current step, any tool card a rule triggered, and the last error. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
+4. **Tail anchor:** the task near-verbatim, the plan with each step's state (written by the model through a small `plan` tool), any tool card a rule triggered, and the last error. Capped at 5% of the window. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
 
 Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. It runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
 
@@ -247,7 +247,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 ## Build order
 
 1. **Measure first.** Repo skeleton, the `telemetry` module, and a baseline of stock pi at 64K and 32K on the task set, with thinking off and on.
-2. **Tail anchor and caps.** Tail anchor, tool output cap, AGENTS.md cap, a system prompt of 12 rules or fewer.
+2. **Tail anchor and caps.** Tail anchor with a `plan` tool, tool output cap, AGENTS.md cap. Built. The rewrite of the system prompt into 12 rules or fewer was split out and is not built yet.
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows.
 4. **Lean tool interface, tool-call repair and the repetition guard.**
 5. **Completion gate.**

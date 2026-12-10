@@ -86,7 +86,12 @@ describe("slots", () => {
 	});
 
 	it("estimates at 4 characters per token without a total", () => {
-		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 })).toEqual({ system: 100, tools: 10, turns: 0 });
+		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 })).toEqual({
+			system: 100,
+			tools: 10,
+			turns: 0,
+			anchor: 0,
+		});
 	});
 });
 

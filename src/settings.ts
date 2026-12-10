@@ -56,6 +56,23 @@ export interface MaskingSettings {
 	retentionDays: number;
 }
 
+export interface AnchorSettings {
+	/** Adds the tail anchor (task, plan, last error) to the end of every request. */
+	enabled: boolean;
+	/** Most of the context window the anchor may use. */
+	maxFraction: number;
+	/** Registers the `plan` tool the model uses to keep the anchor's plan. */
+	planTool: boolean;
+}
+
+export interface CapSettings {
+	enabled: boolean;
+	/** Most of the context window one tool result may use. The rest is saved to a file. */
+	toolOutputFraction: number;
+	/** Most of the context window project instruction files (AGENTS.md and the like) may use together. */
+	contextFilesFraction: number;
+}
+
 /** Settings that depend on the active model, keyed by model id under `models`. */
 export interface ModelSettings {
 	/** Overrides the context window reported by pi's models.json. */
@@ -68,6 +85,8 @@ export interface Settings {
 	telemetry: TelemetrySettings;
 	tools: ToolSettings;
 	masking: MaskingSettings;
+	anchor: AnchorSettings;
+	caps: CapSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -82,7 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	tools: {
 		enabled: true,
-		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search"],
+		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "plan"],
 		maxLoad: 3,
 		maxResults: 6,
 		minRelativeScore: 0.25,
@@ -95,6 +114,16 @@ export const DEFAULT_SETTINGS: Settings = {
 		minChars: 300,
 		outputsDir: join(DATA_DIR, "outputs"),
 		retentionDays: 30,
+	},
+	anchor: {
+		enabled: true,
+		maxFraction: 0.05,
+		planTool: true,
+	},
+	caps: {
+		enabled: true,
+		toolOutputFraction: 0.15,
+		contextFilesFraction: 0.03,
 	},
 	modelDefaults: {},
 	models: {},
@@ -147,3 +176,17 @@ export function settingsForModel(settings: Settings, modelId: string | undefined
 	const specific = modelId ? settings.models[modelId] : undefined;
 	return mergeSettings(settings.modelDefaults, specific);
 }
+
+/** Fallback when neither the settings nor pi know the model's context window. */
+export const DEFAULT_WINDOW = 32768;
+
+/** The context window in tokens for the active model: settings override, then pi's model entry. */
+export function windowFor(
+	settings: Settings,
+	model: { id?: string; contextWindow?: number } | undefined,
+): number {
+	return settingsForModel(settings, model?.id).contextWindow ?? model?.contextWindow ?? DEFAULT_WINDOW;
+}
+
+/** Rough characters for a token budget, at about 4 characters per token. */
+export const charsFor = (tokens: number) => Math.max(0, Math.floor(tokens * 4));
