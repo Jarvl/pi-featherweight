@@ -1,0 +1,49 @@
+# Using MCP servers with pi-featherweight
+
+pi 1.8 connects MCP servers on its own. pi-featherweight only decides which of their tools the model sees, so set servers up in pi's `mcp.json` the usual way, with one change: give each server `deferred` exposure.
+
+## Why `deferred`
+
+Each server tool becomes `mcp__<server>__<tool>`. Its exposure decides what it costs:
+
+| Exposure | Effect with pi-featherweight | Context cost |
+| --- | --- | --- |
+| `deferred` (recommended) | Off until the model finds it with `tool_search`, then loaded for the rest of the session | None until loaded |
+| `codemode` (pi's default) | Also found by `tool_search`. pi also turns on its `codemode` tool, which lists servers in its description | Codemode's schema and server list |
+| `direct` | Declared like a built-in. pi-featherweight still turns it off unless it is on the allowlist | Full schema, every call |
+| `hidden` | Never reachable | None |
+
+`codemode` has the model write JavaScript that calls tools. That works well for large models but is one more thing for a 9B model to get wrong, so `deferred` is the better default here.
+
+## Example
+
+`~/.pi/agent/mcp.json`:
+
+```json
+{
+  "autoEnableCodemode": false,
+  "mcpServers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "exposure": "deferred",
+      "toolExposure": { "delete_*": "hidden" }
+    }
+  }
+}
+```
+
+`autoEnableCodemode: false` stops pi from turning on `codemode` when a server connects. `toolExposure` hides tools you never want the model to reach.
+
+## Keeping a tool always on
+
+If you use one MCP tool in almost every session, add it to the allowlist in `~/.pi/featherweight/settings.json` instead of changing its exposure. Patterns work too:
+
+```json
+{
+  "tools": {
+    "allow": ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "mcp__github__search_code"]
+  }
+}
+```
+
+The allowlist replaces the default list, so name every tool you want. `/fw-stats` shows each declared tool with its schema size, so you can see what a tool costs before you keep it on.

@@ -1,34 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { registerTelemetry } from "../src/telemetry/index.ts";
 import { TelemetryLog } from "../src/telemetry/log.ts";
-
-type Handler = (event: unknown, ctx: unknown) => unknown;
-
-/** A minimal stand-in for pi's ExtensionAPI that records handlers so tests can fire events. */
-function fakePi() {
-	const handlers = new Map<string, Handler[]>();
-	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-	const api = {
-		on(name: string, handler: Handler) {
-			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-		},
-		registerCommand(name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) {
-			commands.set(name, options);
-		},
-		getAllTools() {
-			return [{ name: "read", sourceInfo: { source: "builtin" } }];
-		},
-	};
-	const emit = async (name: string, event: unknown, ctx: unknown) => {
-		for (const h of handlers.get(name) ?? []) await h(event, ctx);
-	};
-	return { api: api as unknown as ExtensionAPI, emit, commands, handlers };
-}
+import { fakePi } from "./fake-pi.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -100,9 +77,14 @@ describe("telemetry hooks", () => {
 		const log = new TelemetryLog(dir);
 		await new Promise((r) => setTimeout(r, 20));
 		const records = await log.readRecent(1);
-		expect(records.map((r) => r.ev)).toEqual(["session", "call", "tool"]);
+		expect(records.map((r) => r.ev)).toEqual(["session", "toolset", "call", "tool"]);
 
-		const call = records[1];
+		const toolset = records[1];
+		if (toolset.ev !== "toolset") throw new Error("expected toolset");
+		expect(toolset.tools.map((t) => t.name)).toEqual(["read"]);
+		expect(toolset.tools[0]?.tokens).toBeGreaterThan(0);
+
+		const call = records[2];
 		if (call.ev !== "call") throw new Error("expected call");
 		expect(call.session).toBe("sess-1");
 		expect(call.window).toBe(32768);
@@ -114,12 +96,13 @@ describe("telemetry hooks", () => {
 		expect(call.slots.system + call.slots.tools + call.slots.turns).toBe(1200);
 		expect(call.slots.system).toBeGreaterThan(call.slots.turns);
 
-		const tool = records[2];
+		const tool = records[3];
 		if (tool.ev !== "tool") throw new Error("expected tool");
 		expect(tool).toMatchObject({ tool: "read", source: "builtin", ok: true, out_chars: 5 });
 
 		await pi.commands.get("fw-stats")?.handler("", ctx);
 		expect(notes.at(-1)).toContain("1 model calls");
+		expect(notes.at(-1)).toContain("Declared tools: 1");
 
 		const printed: string[] = [];
 		const spy = vi.spyOn(console, "log").mockImplementation((m: string) => void printed.push(m));
