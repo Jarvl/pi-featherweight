@@ -56,7 +56,34 @@ export interface SessionRecord {
 	detail?: Record<string, unknown>;
 }
 
-export type TelemetryRecord = CallRecord | ToolRecord | SessionRecord | ToolsetRecord;
+/** A masking batch took effect. */
+export interface MaskRecord {
+	t: string;
+	ev: "mask";
+	session: string;
+	/** Tool output from assistant turns before this index is hidden. */
+	boundary: number;
+	/** Outputs hidden in total (this batch and earlier ones still in context). */
+	hidden: number;
+	/** Estimated tokens removed from each request by masking. */
+	saved: number;
+}
+
+/** Tools unloaded after sitting idle. */
+export interface UnloadRecord {
+	t: string;
+	ev: "unload";
+	session: string;
+	tools: string[];
+}
+
+export type TelemetryRecord =
+	| CallRecord
+	| ToolRecord
+	| SessionRecord
+	| ToolsetRecord
+	| MaskRecord
+	| UnloadRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 

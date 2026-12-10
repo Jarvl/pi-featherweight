@@ -1,4 +1,12 @@
-import type { CallRecord, SessionRecord, TelemetryRecord, ToolRecord, ToolsetRecord } from "./log.ts";
+import type {
+	CallRecord,
+	MaskRecord,
+	SessionRecord,
+	TelemetryRecord,
+	ToolRecord,
+	ToolsetRecord,
+	UnloadRecord,
+} from "./log.ts";
 
 export interface SessionSummary {
 	session: string;
@@ -19,6 +27,10 @@ export interface SessionSummary {
 	searches: number;
 	/** Tools the catalog loaded this session, in order. */
 	loaded: string[];
+	/** Masking batches, and the latest batch's hidden outputs and estimated tokens saved per request. */
+	masking: { batches: number; hidden: number; saved: number };
+	/** Tools unloaded after sitting idle, in order. */
+	unloaded: string[];
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -36,6 +48,8 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const sessionEvents = mine.filter((r): r is SessionRecord => r.ev === "session");
 	const toolsets = mine.filter((r): r is ToolsetRecord => r.ev === "toolset");
 	const searches = tools.filter((t) => t.tool === "tool_search");
+	const masks = mine.filter((r): r is MaskRecord => r.ev === "mask");
+	const unloads = mine.filter((r): r is UnloadRecord => r.ev === "unload");
 
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
 	const cachedTotal = calls.reduce((a, c) => a + c.cached, 0);
@@ -74,6 +88,8 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			.sort((a, b) => b.tokens - a.tokens),
 		searches: searches.length,
 		loaded: searches.flatMap((t) => t.loaded ?? []),
+		masking: { batches: masks.length, hidden: masks.at(-1)?.hidden ?? 0, saved: masks.at(-1)?.saved ?? 0 },
+		unloaded: unloads.flatMap((u) => u.tools),
 	};
 }
 
@@ -107,5 +123,11 @@ export function formatSummary(s: SessionSummary): string {
 		const loaded = s.loaded.length ? s.loaded.join(", ") : "none";
 		lines.push(`Catalog: ${s.searches} searches, loaded ${loaded}`);
 	}
+	if (s.masking.batches > 0) {
+		lines.push(
+			`Masking: ${s.masking.batches} batches, ${s.masking.hidden} outputs hidden, about ${s.masking.saved} tokens saved per request`,
+		);
+	}
+	if (s.unloaded.length > 0) lines.push(`Unloaded when idle: ${s.unloaded.join(", ")}`);
 	return lines.join("\n");
 }

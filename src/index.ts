@@ -6,6 +6,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { EventBus } from "./events.ts";
+import { registerMasking } from "./masking/index.ts";
 import { loadSettings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
 import { registerTools } from "./tools/index.ts";
@@ -17,6 +19,8 @@ export default function featherweight(pi: ExtensionAPI): void {
 			ctx.ui.notify(`[featherweight] ${error}; using defaults`, "warning"),
 		);
 	}
-	registerTools(pi, settings);
-	registerTelemetry(pi, settings);
+	const bus = new EventBus();
+	registerTools(pi, settings, bus);
+	registerMasking(pi, settings, bus);
+	registerTelemetry(pi, settings, bus);
 }
