@@ -71,6 +71,8 @@ export interface CapSettings {
 	toolOutputFraction: number;
 	/** Most of the context window project instruction files (AGENTS.md and the like) may use together. */
 	contextFilesFraction: number;
+	/** Replace a whole-file read that is over the cap with an outline, its first lines and a grep hint. */
+	fileMap: boolean;
 }
 
 /** Settings that depend on the active model, keyed by model id under `models`. */
@@ -124,6 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		enabled: true,
 		toolOutputFraction: 0.15,
 		contextFilesFraction: 0.03,
+		fileMap: true,
 	},
 	modelDefaults: {},
 	models: {},

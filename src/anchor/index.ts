@@ -2,6 +2,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { type UnreadTracker, unreadLine } from "../caps/unread.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import { buildAnchor, PLAN_TOOL_NAME, parsePlan } from "./anchor.ts";
 
@@ -9,7 +10,7 @@ export const PLAN_DESCRIPTION =
 	"Write or update your plan for the task. Send every step each time, marking each one todo, doing or done. " +
 	"The plan is shown back to you at the end of every message.";
 
-export function registerAnchor(pi: ExtensionAPI, settings: Settings): void {
+export function registerAnchor(pi: ExtensionAPI, settings: Settings, unread?: UnreadTracker): void {
 	const cfg = settings.anchor;
 	if (!cfg.enabled) return;
 
@@ -41,7 +42,11 @@ export function registerAnchor(pi: ExtensionAPI, settings: Settings): void {
 
 	pi.on("context", (event, ctx) => {
 		const maxChars = charsFor(windowFor(settings, ctx.model) * cfg.maxFraction);
-		const text = buildAnchor(event.messages, { maxChars, planTool: cfg.planTool });
+		const text = buildAnchor(event.messages, {
+			maxChars,
+			planTool: cfg.planTool,
+			unread: unread ? unreadLine(unread.list()) : undefined,
+		});
 		if (!text) return undefined;
 		const anchor = {
 			role: "user" as const,
