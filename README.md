@@ -48,7 +48,7 @@ pi-featherweight replaces pi's built-in `tool_search`, so turn the built-in one 
 { "extensions": ["-builtin:tool-search"] }
 ```
 
-Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns, anchor), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, catalog searches, masking batches, idle unloads, anchor size and capped outputs.
+Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns, anchor), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, catalog searches, masking batches, idle unloads, anchor size, capped outputs, and the 4-characters-per-token estimate against llama.cpp's real prompt count.
 
 ## Settings
 
@@ -99,9 +99,9 @@ Observation masking hides tool output older than the last `keepTurns` turns behi
 
 The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
 
-Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. The model sees the first lines, the total size and a `read` call for the rest, and the full output is saved under `masking.outputsDir`. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
+Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. A `read` of a file keeps its first lines and points back to the file at the next offset. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
 
-Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. Tokens are estimated at 4 characters each.
+Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
 

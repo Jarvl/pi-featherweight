@@ -108,3 +108,78 @@ export function capContextFiles(
 	});
 	return { files: out, cut };
 }
+
+export type Cutter = (text: string, maxChars: number) => CappedText | undefined;
+export type Counter = (text: string) => Promise<number | undefined>;
+
+export interface TokenFit {
+	/** The cut text, or undefined when the whole text fits. */
+	capped?: CappedText;
+	/** Real tokens before and after the cut. */
+	fromTokens: number;
+	toTokens: number;
+}
+
+/**
+ * Cuts `text` with `cut` until the real token count is within `maxTokens`, counting with
+ * `count`. Returns undefined if counting fails, so the caller can fall back to characters.
+ */
+export async function fitTokens(
+	text: string,
+	maxTokens: number,
+	count: Counter,
+	cut: Cutter,
+): Promise<TokenFit | undefined> {
+	const total = await count(text);
+	if (total === undefined) return undefined;
+	if (total <= maxTokens) return { fromTokens: total, toTokens: total };
+
+	// Characters per token can vary through the text, so check each cut and tighten until it fits.
+	let charsPerToken = text.length / total;
+	let last: CappedText | undefined;
+	for (let attempt = 0; attempt < 4; attempt++) {
+		const margin = 1 - 0.05 * attempt;
+		last = cut(text, Math.floor(maxTokens * charsPerToken * margin));
+		if (!last) return { fromTokens: total, toTokens: total };
+		const n = await count(last.text);
+		if (n === undefined) return undefined;
+		if (n <= maxTokens) return { capped: last, fromTokens: total, toTokens: n };
+		charsPerToken = last.text.length / n;
+	}
+	// Still over after four tries: take a clearly smaller cut without counting again.
+	const capped = cut(text, Math.floor(maxTokens * charsPerToken * 0.7)) ?? last;
+	return { capped, fromTokens: total, toTokens: Math.min(maxTokens, Math.round(maxTokens * 0.75)) };
+}
+
+/** Room left for the note appended to a cut file, in tokens. */
+const NOTE_TOKENS = 60;
+
+/**
+ * Token version of `capContextFiles`: the files share `maxTokens`, counted with `count`.
+ * Returns undefined if counting fails.
+ */
+export async function capContextFilesTokens(
+	files: readonly ContextFile[],
+	maxTokens: number,
+	count: Counter,
+): Promise<{ files: ContextFile[]; cut: number } | undefined> {
+	let left = maxTokens;
+	let cut = 0;
+	const out: ContextFile[] = [];
+	for (const [i, file] of files.entries()) {
+		const share = Math.floor(left / (files.length - i));
+		const fit = await fitTokens(file.content, Math.max(0, share - NOTE_TOKENS), count, capHead);
+		if (!fit) return undefined;
+		if (!fit.capped) {
+			left -= fit.toTokens;
+			out.push(file);
+			continue;
+		}
+		cut++;
+		const c = fit.capped;
+		const note = `\n[Truncated to save context: first ${c.keptLines} of ${c.totalLines} lines. Read ${file.path} for the rest.]`;
+		left -= fit.toTokens + NOTE_TOKENS;
+		out.push({ ...file, content: c.text + note });
+	}
+	return { files: out, cut };
+}

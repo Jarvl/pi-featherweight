@@ -82,3 +82,8 @@ export function slotsToTokens(chars: SlotSizes, totalTokens?: number): Required<
 	out[largest] += totalTokens - assigned;
 	return out;
 }
+
+/** The whole prompt at 4 characters per token. */
+export function estimateTokens(chars: SlotSizes): number {
+	return Math.round(NAMES.reduce((n, name) => n + (chars[name] ?? 0), 0) / 4);
+}

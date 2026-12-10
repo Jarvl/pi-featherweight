@@ -33,7 +33,9 @@ export interface SessionSummary {
 	/** Tools unloaded after sitting idle, in order. */
 	unloaded: string[];
 	/** Tool results cut to the output cap, and the estimated tokens removed. */
-	capped: { count: number; cutTokens: number };
+	capped: { count: number; cutTokens: number; counted: number };
+	/** Average chars/4 estimate and llama.cpp's real prompt count, over calls that have both. */
+	estimate?: { est: number; real: number };
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -55,6 +57,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const unloads = mine.filter((r): r is UnloadRecord => r.ev === "unload");
 	const caps = mine.filter((r): r is CapRecord => r.ev === "cap");
 
+	const estimated = calls.filter((c) => c.est !== undefined && c.est > 0 && c.prompt > 0);
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
 	const cachedTotal = calls.reduce((a, c) => a + c.cached, 0);
 	const pp = calls.map((c) => c.pp_ms).filter((v): v is number => v !== undefined);
@@ -95,7 +98,17 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 		loaded: searches.flatMap((t) => t.loaded ?? []),
 		masking: { batches: masks.length, hidden: masks.at(-1)?.hidden ?? 0, saved: masks.at(-1)?.saved ?? 0 },
 		unloaded: unloads.flatMap((u) => u.tools),
-		capped: { count: caps.length, cutTokens: caps.reduce((n, c) => n + c.from - c.to, 0) },
+		capped: {
+			count: caps.length,
+			cutTokens: caps.reduce((n, c) => n + c.from - c.to, 0),
+			counted: caps.filter((c) => c.counted).length,
+		},
+		estimate: estimated.length
+			? {
+					est: Math.round(avg(estimated.map((c) => c.est ?? 0))),
+					real: Math.round(avg(estimated.map((c) => c.prompt))),
+				}
+			: undefined,
 	};
 }
 
@@ -136,7 +149,21 @@ export function formatSummary(s: SessionSummary): string {
 	}
 	if (s.unloaded.length > 0) lines.push(`Unloaded when idle: ${s.unloaded.join(", ")}`);
 	if (s.capped.count > 0) {
-		lines.push(`Capped outputs: ${s.capped.count}, about ${s.capped.cutTokens} tokens kept out of context`);
+		const how =
+			s.capped.counted === s.capped.count
+				? "counted by llama.cpp"
+				: s.capped.counted === 0
+					? "estimated at 4 characters per token"
+					: `${s.capped.counted} counted by llama.cpp, the rest estimated`;
+		lines.push(
+			`Capped outputs: ${s.capped.count}, about ${s.capped.cutTokens} tokens kept out of context (${how})`,
+		);
+	}
+	if (s.estimate) {
+		const pct = Math.round((s.estimate.real / s.estimate.est) * 100);
+		lines.push(
+			`Token estimate: 4 characters per token gives ${s.estimate.est} per prompt on average; llama.cpp counted ${s.estimate.real} (${pct}% of the estimate)`,
+		);
 	}
 	return lines.join("\n");
 }

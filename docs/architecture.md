@@ -79,7 +79,7 @@ Each model call is assembled from most stable to least stable, so the cached pre
 
 Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. It runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
 
-Tool output is capped as it arrives. A file read or command output over 15% of the window is cut; the model gets the head, the total size, and the exact call to read the next chunk. Full output is saved to a session file on disk.
+Tool output is capped as it arrives. A result over 15% of the window, counted in real tokens with llama.cpp's `/tokenize`, is cut to whole lines. A file read keeps its head and points back to the file at the next offset. Command output keeps its tail, where errors are. Anything else keeps its head, and its full output is saved to a session file on disk. If counting fails, the cap falls back to 4 characters per token.
 
 Compaction is a handoff, not a summary of everything. At 75% of the window, the model writes a structured note:
 
