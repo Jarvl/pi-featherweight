@@ -1,0 +1,39 @@
+{
+	"name": "pi-featherweight",
+	"version": "0.1.0",
+	"description": "Lightweight, low-context extensions for running pi with small local models",
+	"type": "module",
+	"license": "UNLICENSED",
+	"keywords": [
+		"pi-package"
+	],
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Jarvl/pi-featherweight.git"
+	},
+	"engines": {
+		"node": ">=22.19"
+	},
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"test": "vitest --run"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.10",
+		"@earendil-works/pi-ai": "^1.8.0",
+		"@earendil-works/pi-coding-agent": "^1.8.0",
+		"@types/node": "^22.20.7",
+		"typescript": "^5.9.3",
+		"vitest": "^3.2.7"
+	}
+}
