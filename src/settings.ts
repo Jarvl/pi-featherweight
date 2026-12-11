@@ -54,6 +54,23 @@ export interface HandoffSettings {
 	maxPerPrompt: number;
 }
 
+export interface GateSettings {
+	/** Runs the repo's checks when the model says it is done, and sends failures back. */
+	enabled: boolean;
+	/** Include test checks. Off leaves typecheck and lint. */
+	tests: boolean;
+	/** Most failure rounds sent back to the model per prompt. */
+	maxRounds: number;
+	/** Timeout in seconds for a typecheck or lint check. */
+	checkTimeout: number;
+	/** Timeout in seconds for a test check, or a check listed in AGENTS.md. */
+	testTimeout: number;
+	/** Most of the window a failure message may use. The full output is saved to a file. */
+	outputFraction: number;
+	/** When the model stops with plan steps not done, remind it once per prompt. */
+	planNudge: boolean;
+}
+
 export interface MaskingSettings {
 	enabled: boolean;
 	/** Tool output from this many most recent turns stays whole. A model can override it. */
@@ -102,6 +119,7 @@ export interface Settings {
 	anchor: AnchorSettings;
 	caps: CapSettings;
 	handoff: HandoffSettings;
+	gate: GateSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -128,6 +146,15 @@ export const DEFAULT_SETTINGS: Settings = {
 		noteFraction: 0.1,
 		keptFraction: 0.1,
 		maxPerPrompt: 3,
+	},
+	gate: {
+		enabled: true,
+		tests: true,
+		maxRounds: 3,
+		checkTimeout: 120,
+		testTimeout: 300,
+		outputFraction: 0.05,
+		planNudge: true,
 	},
 	masking: {
 		enabled: true,

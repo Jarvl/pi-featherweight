@@ -122,6 +122,17 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			model: e.modelWritten,
 		});
 	});
+	bus?.on("gate", (e) => {
+		void log.append({
+			t: now(),
+			ev: "gate",
+			session,
+			result: e.result,
+			check: e.check,
+			round: e.round,
+			ms: e.ms,
+		});
+	});
 	bus?.on("unload", (e) => {
 		void log.append({ t: now(), ev: "unload", session, tools: e.tools });
 	});

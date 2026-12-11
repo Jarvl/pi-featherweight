@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads and handoff compaction are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction and the completion gate are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -95,6 +95,15 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "keptFraction": 0.1,
     "maxPerPrompt": 3
   },
+  "gate": {
+    "enabled": true,
+    "tests": true,
+    "maxRounds": 3,
+    "checkTimeout": 120,
+    "testTimeout": 300,
+    "outputFraction": 0.05,
+    "planNudge": true
+  },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
   }
@@ -110,6 +119,29 @@ The tail anchor is a short block added after the last message of every request a
 Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. When the model reads a whole file that is over the cap, it gets a map instead: the file's size, an outline with line numbers (Markdown headings, or top-level definitions in code and config), its first lines, and a hint to grep for what it needs or read a section with an offset and limit. Set `fileMap` to false to get the capped head instead. A capped read with an offset or limit starts with a warning naming the lines not shown, and points back to the file at the next offset. While part of a file is unread after a map or a capped read, the tail anchor lists it (up to 3 files) until a later read reaches it or the model greps the file. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
 
 Handoff compaction replaces pi's summary when the context passes `threshold` of the window. The old turns are replaced by a handoff note of at most `noteFraction` of the window. pi still keeps the full history in its session file. The harness writes the parts it knows for certain: the latest request as you wrote it, the plan from the `plan` tool, files read and changed, and the signatures of catalog tools in use. The model, with thinking off, writes the status and next step, the facts established, the changes made and the dead ends. Lines about writing the note are dropped, and when the work only read and searched, "Changes made" is set to none. If the model fails, the note keeps the harness parts. Only the last assistant reply is kept after the note. Its tool results have not been read by the model yet, so they stay in context and the note says so; the note writer does not see them. They share `keptFraction` of the window: small results stay whole, and larger ones keep their start, with the full output saved under `masking.outputsDir`. This keeps the first request after a handoff small. After `maxPerPrompt` handoffs without a new prompt, the turn stops. `/compact` always writes a handoff note, and its instructions focus the note.
+
+The completion gate runs the repo's checks when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, cheapest first (typecheck, then lint, then tests), with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Checks time out after `checkTimeout` seconds, or `testTimeout` for tests. After `maxRounds` failures in one prompt, the gate stops and warns you. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
+
+The gate finds checks at the root of the folder pi runs in:
+
+| Repo has | Checks |
+| --- | --- |
+| `package.json` | Its `typecheck`, `lint` and `test` scripts, with the package manager its lockfile implies; `tsc --noEmit` when there is a `tsconfig.json`, a local `tsc` and no typecheck script |
+| `pyproject.toml` | `ruff check`, `mypy` or `pyright` when configured, `pytest -q` when pytest is listed |
+| `Cargo.toml` | `cargo check`, `cargo test` |
+| `go.mod` | `go vet ./...`, `go test ./...` |
+| `.sln` or `.csproj` | `dotnet build --no-restore`, `dotnet test --no-build` |
+| `Makefile` | Its `check`, `lint` and `test` targets |
+
+Set `tests` to false to leave tests out. To choose the checks for one repo, add a block to its AGENTS.md; the commands run in the order listed:
+
+```markdown
+completion-checks:
+- npm run lint
+- npm test -- --run
+```
+
+`completion-checks: none` turns the gate off for that repo.
 
 pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. For other window sizes, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
 

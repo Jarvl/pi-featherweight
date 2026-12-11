@@ -104,6 +104,17 @@ export interface HandoffRecord {
 	model: boolean;
 }
 
+/** The completion gate ran. */
+export interface GateRecord {
+	t: string;
+	ev: "gate";
+	session: string;
+	result: "pass" | "fail" | "gave_up" | "plan";
+	check?: string;
+	round: number;
+	ms: number;
+}
+
 export type TelemetryRecord =
 	| CallRecord
 	| ToolRecord
@@ -112,7 +123,8 @@ export type TelemetryRecord =
 	| MaskRecord
 	| UnloadRecord
 	| CapRecord
-	| HandoffRecord;
+	| HandoffRecord
+	| GateRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
