@@ -215,6 +215,8 @@ export interface RunResult extends PlannedRun, RunTotals {
 	compactions: number;
 	window?: number;
 	remote?: boolean;
+	/** Seconds of this run during which a run in the other lane (local or remote) was also going. */
+	overlapSec?: number;
 	answer: string;
 	at: string;
 }
@@ -280,11 +282,34 @@ export function summarize(results: readonly RunResult[]): string {
 		"",
 		"Numbers are medians, with the range in brackets. Speeds are measured by the runner from pi's event stream, the same way for every model: prompt tok/s is uncached prompt tokens over the time to the first token, and gen tok/s is output tokens over the time from the first token to the end of each reply.",
 	];
+	const overlapped = results.filter((r) => !r.remote && (r.overlapSec ?? 0) > 0);
+	if (overlapped.length > 0) {
+		const share = overlapped.map((r) => (r.overlapSec ?? 0) / Math.max(r.wallSec, 0.1));
+		notes.push(
+			`${overlapped.length} of ${results.filter((r) => !r.remote).length} local runs overlapped with remote runs (median ${Math.round((median(share) ?? 0) * 100)}% of their time). The remote lane's pi process and test commands share this machine's CPU, so local speeds in those runs may be slightly lower.`,
+		);
+	}
 	if (results.some((r) => r.remote))
 		notes.push(
 			"Models marked (remote) run on another machine, so their times and speeds include the network and are not comparable with local models.",
 		);
 	return [...rows, ...notes].join("\n");
+}
+
+/** Seconds of [start, end] (milliseconds) covered by any of `others`. */
+export function overlapSeconds(start: number, end: number, others: readonly [number, number][]): number {
+	const cut = others
+		.map(([a, b]) => [Math.max(a, start), Math.min(b, end)] as [number, number])
+		.filter(([a, b]) => b > a)
+		.sort((x, y) => x[0] - y[0]);
+	let total = 0;
+	let reach = start;
+	for (const [a, b] of cut) {
+		if (b <= reach) continue;
+		total += b - Math.max(a, reach);
+		reach = b;
+	}
+	return total / 1000;
 }
 
 /** Context sizes as `pi --list-models` prints them, such as "64K", "65.5K", "1M" or "8192". */

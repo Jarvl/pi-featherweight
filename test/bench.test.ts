@@ -3,6 +3,7 @@ import {
 	changedFiles,
 	globToRegExp,
 	outOfScope,
+	overlapSeconds,
 	parseStream,
 	parseTokenCount,
 	plan,
@@ -150,6 +151,23 @@ describe("benchmark report", () => {
 		expect(md).toContain("35.0 (30.0-40.0)");
 		expect(md).toContain("| r (remote) | stock | t | 1/1 |");
 		expect(md).toContain("not comparable with local models");
+	});
+
+	it("measures overlap with the other lane and notes it for local runs", () => {
+		expect(
+			overlapSeconds(1000, 11_000, [
+				[0, 3000],
+				[2000, 4000],
+				[9000, 20_000],
+			]),
+		).toBe(5);
+		expect(overlapSeconds(1000, 2000, [[3000, 4000]])).toBe(0);
+		const md = summarize([
+			result({ overlapSec: 5 }),
+			result({ run: 2 }),
+			result({ model: "r", remote: true, overlapSec: 9 }),
+		]);
+		expect(md).toContain("1 of 2 local runs overlapped with remote runs (median 50% of their time)");
 	});
 
 	it("reads the context window from pi --list-models", () => {

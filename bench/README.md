@@ -23,6 +23,7 @@ Needs Node 22.18 or newer. Options:
 - `--timeout <seconds per run>` (default 900)
 - `--pi <pi or its launcher .js>`. On Windows the default is `~/.pi/agent/bin/pi-launcher.js`, run with node and no shell.
 - `--featherweight <path to src/index.ts>` (default: this repo)
+- `--serial`: run remote models one after another with the local ones, instead of in parallel
 - `--window <tokens>`, `--keep` (keep every work folder), `--plan` (list the runs left and exit), `--self-test`
 
 Results are appended to `--out`, one JSON line per run. Runs already there are skipped, so a stopped benchmark picks up where it left off. Delete the file, or pass a new `--out`, to start over. When it finishes, a Markdown summary is written next to the results as `results.summary.md`.
@@ -31,6 +32,7 @@ Results are appended to `--out`, one JSON line per run. Runs already there are s
 
 - **Same plain pi on both sides.** Both setups start pi with `--no-extensions --no-mcp --no-skills --no-prompt-templates`, then load the built-in llama.cpp provider. Your installed packages, MCP servers and skills stay out, so neither side gets extra tools. Featherweight adds `-e src/index.ts` and uses your `~/.pi/featherweight/settings.json`. Your pi settings, `models.json` and auth apply to both.
 - **Run order.** All of a model's runs happen together, so the server doesn't swap models mid-benchmark. Within a model, each task runs in both setups back to back, and which setup goes first alternates, so a warm cache favours neither.
+- **Remote models run in parallel.** Models marked `remote` run in a second lane at the same time as the local ones, since they use another machine's GPU. The remote lane still puts a pi process and the task's test commands on this machine, which could slow a local model whose layers run on the CPU slightly. So each run records how many seconds overlapped with the other lane (`overlapSec`), and the summary says how many local runs overlapped. Use `--serial` for clean local speeds at the cost of a longer run.
 - **Fresh copy per run.** Each run works in a new temporary folder. Failed runs keep theirs, and the path is printed.
 - **Pass/fail.** Each task has checks: its tests (plus hidden tests copied in after the run), file contents, or the answer. Tasks marked `strictScope` also fail when the model changes a file it wasn't asked to change. Every run records the files it changed outside the task's allowed set.
 

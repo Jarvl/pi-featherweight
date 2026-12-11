@@ -10,7 +10,7 @@
  * it left off. A Markdown summary is written next to it.
  */
 
-import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
@@ -30,6 +30,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
 	changedFiles,
 	outOfScope,
+	overlapSeconds,
 	type PlannedRun,
 	parseStream,
 	plan,
@@ -76,6 +77,8 @@ const timeoutMs = Number(opt("timeout", "900")) * 1000;
 const window = Number(opt("window", "65536"));
 const fwEntry = resolve(opt("featherweight", join(REPO, "src", "index.ts")) as string);
 const keep = flag("keep");
+// Remote models run in their own lane, alongside the local ones, unless --serial is given.
+const serial = flag("serial");
 
 interface ModelSpec {
 	/** Name used in results. */
@@ -184,7 +187,23 @@ function pythonCmd(): string[] {
 	return python;
 }
 
-function runCheck(check: Check, cwd: string, answer: string): string | undefined {
+/** Runs a command without blocking, so a parallel lane's timings stay accurate. */
+function runCommand(cmd: string, args: string[], cwd: string): Promise<number | null> {
+	return new Promise((done) => {
+		const child = spawn(cmd, args, { cwd, shell: false, stdio: "ignore" });
+		const timer = setTimeout(() => child.kill(), 120_000);
+		child.on("error", () => {
+			clearTimeout(timer);
+			done(null);
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			done(code);
+		});
+	});
+}
+
+async function runCheck(check: Check, cwd: string, answer: string): Promise<string | undefined> {
 	if (check.cmd) {
 		let cmd = check.cmd;
 		let args = check.args ?? [];
@@ -194,8 +213,8 @@ function runCheck(check: Check, cwd: string, answer: string): string | undefined
 			cmd = py as string;
 			args = [...pre, ...args];
 		}
-		const r: SpawnSyncReturns<string> = spawnSync(cmd, args, { cwd, encoding: "utf8", timeout: 120_000 });
-		return r.status === 0 ? undefined : `${check.cmd} ${(check.args ?? []).join(" ")} failed`;
+		const code = await runCommand(cmd, args, cwd);
+		return code === 0 ? undefined : `${check.cmd} ${(check.args ?? []).join(" ")} failed`;
 	}
 	const re = new RegExp(check.match ?? check.answer ?? "", check.flags ?? "");
 	if (check.answer !== undefined) return re.test(answer) ? undefined : "answer wrong";
@@ -229,14 +248,19 @@ async function prepare(task: TaskSpec): Promise<string> {
 }
 
 /** Copies in the hidden checks, then returns why the task failed, or undefined if it passed. */
-function evaluate(task: TaskSpec, dir: string, answer: string, scope: string[]): string | undefined {
+async function evaluate(
+	task: TaskSpec,
+	dir: string,
+	answer: string,
+	scope: string[],
+): Promise<string | undefined> {
 	for (const h of task.hidden ?? []) {
 		const target = join(dir, h);
 		mkdirSync(dirname(target), { recursive: true });
 		cpSync(join(TASKS_DIR, task.id, "hidden", h), target);
 	}
 	for (const c of task.checks) {
-		const reason = runCheck(c, dir, answer);
+		const reason = await runCheck(c, dir, answer);
 		if (reason) return reason;
 	}
 	if (task.strictScope && scope.length > 0) return "out of scope";
@@ -252,13 +276,13 @@ async function selfTest(): Promise<boolean> {
 	for (const task of tasks) {
 		const dir = await prepare(task);
 		const before = snapshot(dir);
-		const asGiven = evaluate(task, dir, "", []);
+		const asGiven = await evaluate(task, dir, "", []);
 		rmSync(dir, { recursive: true, force: true });
 		const dir2 = await prepare(task);
 		const solution = join(TASKS_DIR, task.id, "solution");
 		if (existsSync(solution)) cpSync(solution, dir2, { recursive: true });
 		const scope = outOfScope(changedFiles(before, snapshot(dir2)), task.allowed);
-		const solved = evaluate(task, dir2, task.solutionAnswer ?? "", scope);
+		const solved = await evaluate(task, dir2, task.solutionAnswer ?? "", scope);
 		rmSync(dir2, { recursive: true, force: true });
 		const good = asGiven !== undefined && solved === undefined;
 		ok &&= good;
@@ -386,6 +410,7 @@ if (setups.includes("featherweight") && !existsSync(fwEntry)) {
 }
 mkdirSync(dirname(out), { recursive: true });
 
+if (tasks.some((t) => t.checks.some((c) => c.cmd === "python"))) pythonCmd();
 const windows = new Map<string, number | undefined>();
 for (const m of models) {
 	if (!todo.some((r) => r.model === m.name)) continue;
@@ -403,22 +428,37 @@ const byName = new Map(models.map((m) => [m.name, m]));
 const taskById = new Map(tasks.map((t) => [t.id, t]));
 const results: RunResult[] = [];
 let n = 0;
-for (const r of todo as PlannedRun[]) {
-	n++;
+/** Finished runs per lane, and when each lane's current run started, for overlap times. */
+const intervals = new Map<string, [number, number][]>();
+const activeSince = new Map<string, number>();
+const otherLanes = (lane: string): [number, number][] => {
+	const out: [number, number][] = [];
+	for (const [l, list] of intervals) if (l !== lane) out.push(...list);
+	for (const [l, since] of activeSince) if (l !== lane) out.push([since, Date.now()]);
+	return out;
+};
+
+async function runOne(r: PlannedRun, lane: string): Promise<void> {
 	const model = byName.get(r.model) as ModelSpec;
 	const task = taskById.get(r.task) as TaskSpec;
 	const dir = await prepare(task);
 	const before = snapshot(dir);
 	const started = Date.now();
+	activeSince.set(lane, started);
 	const ran = await runPi(model, r.setup, task.prompt, dir);
-	const wallSec = Math.round((Date.now() - started) / 100) / 10;
+	const ended = Date.now();
+	const wallSec = Math.round((ended - started) / 100) / 10;
 	const metrics = parseStream(ran.events);
 	const changed = changedFiles(before, snapshot(dir));
 	const scope = outOfScope(changed, task.allowed);
 	let reason: string | undefined;
 	if (ran.timedOut) reason = "timeout";
 	else if (!metrics.settled) reason = `pi exited (code ${ran.code})`;
-	else reason = evaluate(task, dir, metrics.answer, scope);
+	else reason = await evaluate(task, dir, metrics.answer, scope);
+	const overlapSec = Math.round(overlapSeconds(started, ended, otherLanes(lane)) * 10) / 10;
+	// Checks after pi ends also load the machine, so the lane counts as busy until they finish.
+	intervals.get(lane)?.push([started, Date.now()]);
+	activeSince.delete(lane);
 	const result: RunResult = {
 		...r,
 		pass: reason === undefined,
@@ -433,19 +473,31 @@ for (const r of todo as PlannedRun[]) {
 		window: windows.get(r.model),
 		remote: model.remote || undefined,
 		answer: metrics.answer.slice(0, 300),
+		overlapSec: overlapSec > 0 ? overlapSec : undefined,
 		at: new Date().toISOString(),
 	};
 	appendFileSync(out, `${JSON.stringify(result)}\n`);
 	results.push(result);
 	const speed = `${result.ppTps ?? "-"} pp / ${result.tgTps ?? "-"} gen tok/s`;
 	console.log(
-		`[${n}/${todo.length}] ${r.model} ${r.setup} ${r.task} #${r.run}: ${result.pass ? "PASS" : `FAIL (${reason})`}, ${wallSec}s, ${result.calls} calls, ${result.promptTotal} prompt tokens, ${speed}${scope.length ? `, out of scope: ${scope.join(" ")}` : ""}`,
+		`[${++n}/${todo.length}] ${r.model} ${r.setup} ${r.task} #${r.run}: ${result.pass ? "PASS" : `FAIL (${reason})`}, ${wallSec}s, ${result.calls} calls, ${result.promptTotal} prompt tokens, ${speed}${scope.length ? `, out of scope: ${scope.join(" ")}` : ""}`,
 	);
 	if (!result.pass && ran.stderr.trim() && reason?.startsWith("pi exited"))
 		console.log(`  pi stderr: ${ran.stderr.trim().split("\n").slice(-3).join(" | ")}`);
 	if (keep || !result.pass) console.log(`  work folder: ${dir}`);
 	else rmSync(dir, { recursive: true, force: true });
 }
+
+const laneOf = (r: PlannedRun) => (!serial && byName.get(r.model)?.remote ? "remote" : "local");
+const lanes = new Map<string, PlannedRun[]>();
+for (const r of todo) lanes.set(laneOf(r), [...(lanes.get(laneOf(r)) ?? []), r]);
+if (lanes.size > 1) console.log("Remote models run in parallel with local ones (--serial to turn this off).");
+await Promise.all(
+	[...lanes].map(async ([lane, runs]) => {
+		intervals.set(lane, []);
+		for (const r of runs) await runOne(r, lane);
+	}),
+);
 
 const summary = summarize([...previous, ...results]);
 const summaryPath = out.replace(/\.jsonl$/, "") + ".summary.md";
