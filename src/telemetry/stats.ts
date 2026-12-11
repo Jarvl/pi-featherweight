@@ -1,6 +1,7 @@
 import type {
 	CallRecord,
 	CapRecord,
+	HandoffRecord,
 	MaskRecord,
 	SessionRecord,
 	TelemetryRecord,
@@ -34,6 +35,7 @@ export interface SessionSummary {
 	unloaded: string[];
 	/** Tool results cut to the output cap, and the estimated tokens removed. */
 	capped: { count: number; cutTokens: number; counted: number };
+	handoffs: { count: number; avgNote: number; avgBefore: number; harnessOnly: number };
 	/** Average chars/4 estimate and llama.cpp's real prompt count, over calls that have both. */
 	estimate?: { est: number; real: number };
 }
@@ -56,6 +58,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const masks = mine.filter((r): r is MaskRecord => r.ev === "mask");
 	const unloads = mine.filter((r): r is UnloadRecord => r.ev === "unload");
 	const caps = mine.filter((r): r is CapRecord => r.ev === "cap");
+	const handoffs = mine.filter((r): r is HandoffRecord => r.ev === "handoff");
 
 	const estimated = calls.filter((c) => c.est !== undefined && c.est > 0 && c.prompt > 0);
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
@@ -102,6 +105,12 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			count: caps.length,
 			cutTokens: caps.reduce((n, c) => n + c.from - c.to, 0),
 			counted: caps.filter((c) => c.counted).length,
+		},
+		handoffs: {
+			count: handoffs.length,
+			avgNote: Math.round(avg(handoffs.map((h) => h.note))),
+			avgBefore: Math.round(avg(handoffs.map((h) => h.before))),
+			harnessOnly: handoffs.filter((h) => !h.model).length,
 		},
 		estimate: estimated.length
 			? {
@@ -157,6 +166,12 @@ export function formatSummary(s: SessionSummary): string {
 					: `${s.capped.counted} counted by llama.cpp, the rest estimated`;
 		lines.push(
 			`Capped outputs: ${s.capped.count}, about ${s.capped.cutTokens} tokens kept out of context (${how})`,
+		);
+	}
+	if (s.handoffs.count > 0) {
+		const failed = s.handoffs.harnessOnly ? `, ${s.handoffs.harnessOnly} written without the model` : "";
+		lines.push(
+			`Handoffs: ${s.handoffs.count}, notes avg ${s.handoffs.avgNote} tokens, replacing avg ${s.handoffs.avgBefore} tokens of context${failed}`,
 		);
 	}
 	if (s.estimate) {

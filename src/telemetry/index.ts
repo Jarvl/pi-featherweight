@@ -111,6 +111,17 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			counted: e.fromTokens !== undefined || undefined,
 		});
 	});
+	bus?.on("handoff", (e) => {
+		void log.append({
+			t: now(),
+			ev: "handoff",
+			session,
+			reason: e.reason,
+			note: e.noteTokens,
+			before: e.tokensBefore,
+			model: e.modelWritten,
+		});
+	});
 	bus?.on("unload", (e) => {
 		void log.append({ t: now(), ev: "unload", session, tools: e.tools });
 	});

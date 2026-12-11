@@ -42,6 +42,18 @@ export interface ToolSettings {
 	idleTurns: number;
 }
 
+export interface HandoffSettings {
+	enabled: boolean;
+	/** Compact once the context passes this fraction of the window. Earlier threshold compactions are cancelled. */
+	threshold: number;
+	/** The handoff note may use at most this fraction of the window. */
+	noteFraction: number;
+	/** Tool results kept after a handoff (the model has not read them yet) share this fraction of the window; larger ones are cut. */
+	keptFraction: number;
+	/** Stop the turn after this many handoffs without new user input. */
+	maxPerPrompt: number;
+}
+
 export interface MaskingSettings {
 	enabled: boolean;
 	/** Tool output from this many most recent turns stays whole. A model can override it. */
@@ -89,6 +101,7 @@ export interface Settings {
 	masking: MaskingSettings;
 	anchor: AnchorSettings;
 	caps: CapSettings;
+	handoff: HandoffSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -108,6 +121,13 @@ export const DEFAULT_SETTINGS: Settings = {
 		maxResults: 6,
 		minRelativeScore: 0.25,
 		idleTurns: 10,
+	},
+	handoff: {
+		enabled: true,
+		threshold: 0.75,
+		noteFraction: 0.1,
+		keptFraction: 0.1,
+		maxPerPrompt: 3,
 	},
 	masking: {
 		enabled: true,

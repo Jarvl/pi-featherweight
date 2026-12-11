@@ -91,6 +91,19 @@ export interface CapRecord {
 	counted?: boolean;
 }
 
+/** A handoff note replaced old turns. */
+export interface HandoffRecord {
+	t: string;
+	ev: "handoff";
+	session: string;
+	reason: string;
+	/** Tokens of the note, and of the context it replaced. */
+	note: number;
+	before: number;
+	/** False when the model failed and only the harness parts were written. */
+	model: boolean;
+}
+
 export type TelemetryRecord =
 	| CallRecord
 	| ToolRecord
@@ -98,7 +111,8 @@ export type TelemetryRecord =
 	| ToolsetRecord
 	| MaskRecord
 	| UnloadRecord
-	| CapRecord;
+	| CapRecord
+	| HandoffRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
