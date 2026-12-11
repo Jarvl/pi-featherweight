@@ -233,7 +233,8 @@ export function sweSummary(results: readonly SweResult[]): string {
  */
 export function envNamesIn(text: string): string[] {
 	const names = new Set<string>();
-	for (const m of text.matchAll(/"\$([A-Za-z_][A-Za-z0-9_]*)"|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g))
+	// A whole value is `: "$NAME"`; a key such as `"$schema":` is not one.
+	for (const m of text.matchAll(/:\s*"\$([A-Za-z_][A-Za-z0-9_]*)"|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g))
 		names.add((m[1] ?? m[2]) as string);
 	return [...names];
 }

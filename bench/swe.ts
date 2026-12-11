@@ -276,6 +276,28 @@ function setup() {
 	cpSync(join(REPO, "src"), join(BUNDLE, "featherweight", "src"), { recursive: true });
 	cpSync(join(REPO, "package.json"), join(BUNDLE, "featherweight", "package.json"));
 
+	// ripgrep and fd, which pi's grep and find tools otherwise download from GitHub into each
+	// fresh container on first use (slow, and the first call can fail while it downloads).
+	const bin = join(BUNDLE, "home", ".pi", "agent", "bin");
+	mkdirSync(bin, { recursive: true });
+	// Pinned, so every run and every machine uses the same versions.
+	for (const [repo, name, tag, dir] of [
+		["BurntSushi/ripgrep", "rg", "14.1.1", "ripgrep-14.1.1-x86_64-unknown-linux-musl"],
+		["sharkdp/fd", "fd", "v10.2.0", "fd-v10.2.0-x86_64-unknown-linux-musl"],
+	] as const) {
+		const file = join(DATA, `${dir}.tar.gz`);
+		need(
+			"curl",
+			["-fsSL", "-o", file, `https://github.com/${repo}/releases/download/${tag}/${dir}.tar.gz`],
+			`Could not download ${name}.`,
+		);
+		need("tar", ["-xzf", file, "-C", DATA], `Could not unpack ${name}.`);
+		cpSync(join(DATA, dir, name), join(bin, name));
+		rmSync(join(DATA, dir), { recursive: true, force: true });
+		rmSync(file);
+		console.log(`Bundled ${name} ${tag}.`);
+	}
+
 	// pi's settings and model list; no auth.json (keys come from the environment) and no
 	// installed packages (both setups run with --no-extensions anyway).
 	const home = join(BUNDLE, "home", ".pi");

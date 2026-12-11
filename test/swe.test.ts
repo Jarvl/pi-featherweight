@@ -186,6 +186,7 @@ describe("SWE-bench runs", () => {
 describe("SWE-bench setup and debugging", () => {
 	it("finds the key variables models.json reads, in both forms", () => {
 		const text = JSON.stringify({
+			$schema: "https://example.com/models.schema.json",
 			providers: {
 				a: { apiKey: "$LLAMA_API_KEY" },
 				b: { apiKey: "${STUDIO_API_KEY}", headers: { "X-Org": "org-${ORG_ID}" } },
