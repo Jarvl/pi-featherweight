@@ -1,6 +1,7 @@
 import type {
 	CallRecord,
 	CapRecord,
+	GateRecord,
 	HandoffRecord,
 	MaskRecord,
 	SessionRecord,
@@ -36,6 +37,15 @@ export interface SessionSummary {
 	/** Tool results cut to the output cap, and the estimated tokens removed. */
 	capped: { count: number; cutTokens: number; counted: number };
 	handoffs: { count: number; avgNote: number; avgBefore: number; harnessOnly: number };
+	/** Completion gate runs: checks passed, failures sent back, prompts it gave up on, plan reminders, seconds spent. */
+	gate: {
+		passed: number;
+		failed: number;
+		gaveUp: number;
+		plan: number;
+		cannotStart: number;
+		seconds: number;
+	};
 	/** Average chars/4 estimate and llama.cpp's real prompt count, over calls that have both. */
 	estimate?: { est: number; real: number };
 }
@@ -59,6 +69,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const unloads = mine.filter((r): r is UnloadRecord => r.ev === "unload");
 	const caps = mine.filter((r): r is CapRecord => r.ev === "cap");
 	const handoffs = mine.filter((r): r is HandoffRecord => r.ev === "handoff");
+	const gates = mine.filter((r): r is GateRecord => r.ev === "gate");
 
 	const estimated = calls.filter((c) => c.est !== undefined && c.est > 0 && c.prompt > 0);
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
@@ -111,6 +122,14 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			avgNote: Math.round(avg(handoffs.map((h) => h.note))),
 			avgBefore: Math.round(avg(handoffs.map((h) => h.before))),
 			harnessOnly: handoffs.filter((h) => !h.model).length,
+		},
+		gate: {
+			passed: gates.filter((g) => g.result === "pass").length,
+			failed: gates.filter((g) => g.result === "fail").length,
+			gaveUp: gates.filter((g) => g.result === "gave_up").length,
+			plan: gates.filter((g) => g.result === "plan").length,
+			cannotStart: gates.filter((g) => g.result === "cannot_start").length,
+			seconds: Math.round(gates.reduce((n, g) => n + g.ms, 0) / 1000),
 		},
 		estimate: estimated.length
 			? {
@@ -173,6 +192,14 @@ export function formatSummary(s: SessionSummary): string {
 		lines.push(
 			`Handoffs: ${s.handoffs.count}, notes avg ${s.handoffs.avgNote} tokens, replacing avg ${s.handoffs.avgBefore} tokens of context${failed}`,
 		);
+	}
+	const g = s.gate;
+	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart > 0) {
+		const parts = [`${g.passed} passed`, `${g.failed} failures sent back`];
+		if (g.gaveUp) parts.push(`${g.gaveUp} still failing after the last round`);
+		if (g.plan) parts.push(`${g.plan} unfinished-plan reminders`);
+		if (g.cannotStart) parts.push(`${g.cannotStart} could not start`);
+		lines.push(`Completion checks: ${parts.join(", ")}, ${g.seconds} s running checks`);
 	}
 	if (s.estimate) {
 		const pct = Math.round((s.estimate.real / s.estimate.est) * 100);

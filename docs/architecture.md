@@ -250,7 +250,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 2. **Tail anchor and caps.** Tail anchor with a `plan` tool, tool output cap, AGENTS.md cap. Built. The rewrite of the system prompt into 12 rules or fewer was split out and is not built yet.
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows. Built. The harness writes the task, plan, files and tools-in-use parts of the note; the model writes status, facts, changes and dead ends. The tool results kept after a handoff are ones the model has not read yet, so they stay, cut to a shared 10% of the window, and the first request after a handoff stays under 20K at 64K.
 4. **Lean tool interface, tool-call repair and the repetition guard.**
-5. **Completion gate.**
+5. **Completion gate.** Built, in pi's `turn_end` hook on a turn that ends with a final answer, where the run is still active so Escape stops a running check. It runs the detected or AGENTS.md checks when the model gives its final answer and files changed, sends the first failure back (at most 3 rounds per prompt), and reminds the model once about unfinished plan steps. Narrowing tests to related files, lint-on-edit, and confirming done criteria when no code changed are not built.
 6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
 7. **Speed extras and the lessons file:** side-model jobs, the `/big` command, and itemized lessons.
 
