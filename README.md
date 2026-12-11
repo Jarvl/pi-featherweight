@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, and output caps are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads and handoff compaction are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -88,6 +88,13 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "contextFilesFraction": 0.03,
     "fileMap": true
   },
+  "handoff": {
+    "enabled": true,
+    "threshold": 0.75,
+    "noteFraction": 0.1,
+    "keptFraction": 0.05,
+    "maxPerPrompt": 3
+  },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
   }
@@ -101,6 +108,10 @@ Observation masking hides tool output older than the last `keepTurns` turns behi
 The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
 
 Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. When the model reads a whole file that is over the cap, it gets a map instead: the file's size, an outline with line numbers (Markdown headings, or top-level definitions in code and config), its first lines, and a hint to grep for what it needs or read a section with an offset and limit. Set `fileMap` to false to get the capped head instead. A capped read with an offset or limit starts with a warning naming the lines not shown, and points back to the file at the next offset. While part of a file is unread after a map or a capped read, the tail anchor lists it (up to 3 files) until a later read reaches it or the model greps the file. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
+
+Handoff compaction replaces pi's summary when the context passes `threshold` of the window. The old turns are replaced by a handoff note of at most `noteFraction` of the window. pi still keeps the full history in its session file. The harness writes the parts it knows for certain: the latest request as you wrote it, the plan from the `plan` tool, files read and changed, and the signatures of catalog tools in use. The model, with thinking off, writes the status and next step, the facts established, the changes made and the dead ends. If it fails, the note keeps the harness parts. Only the last assistant reply is kept after the note. If its tool results are larger than `keptFraction` of the window, they are moved out of context and saved under `masking.outputsDir`, so the first request after a handoff stays small. After `maxPerPrompt` handoffs without a new prompt, the turn stops. `/compact` always writes a handoff note, and its instructions focus the note.
+
+pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. For other window sizes, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
 
 Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
 

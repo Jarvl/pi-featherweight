@@ -4,6 +4,8 @@
  * cached prefix above it is untouched.
  */
 
+import { isHandoff, notePlan, noteTask } from "../handoff/note.ts";
+
 export const ANCHOR_TAG = "task_anchor";
 export const PLAN_TOOL_NAME = "plan";
 
@@ -16,6 +18,7 @@ export interface PlanStep {
 interface MessageLike {
 	role: string;
 	content?: unknown;
+	summary?: unknown;
 	toolName?: string;
 	isError?: boolean;
 }
@@ -27,6 +30,15 @@ function textOf(content: unknown): string {
 		.filter((p) => p?.type === "text" && typeof p.text === "string")
 		.map((p) => p.text as string)
 		.join("\n");
+}
+
+/** The text of a handoff compaction summary, if `message` is one. */
+function handoffSummary(message: MessageLike): string | undefined {
+	return message.role === "compactionSummary" &&
+		typeof message.summary === "string" &&
+		isHandoff(message.summary)
+		? message.summary
+		: undefined;
 }
 
 export function isAnchor(message: MessageLike): boolean {
@@ -57,6 +69,9 @@ export function latestPlan(messages: readonly MessageLike[]): PlanStep[] | undef
 	}
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
+		// Older plan calls were compacted away; the handoff note carries the plan.
+		const note = m ? handoffSummary(m) : undefined;
+		if (note !== undefined) return notePlan(note);
 		if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
 		const calls = (m.content as { type?: string; name?: string; id?: string; arguments?: unknown }[]).filter(
 			(p) => p?.type === "toolCall" && p.name === PLAN_TOOL_NAME && !failed.has(p.id ?? ""),
@@ -75,6 +90,8 @@ export function latestTask(messages: readonly MessageLike[]): string | undefined
 			const text = textOf(m.content).trim();
 			if (text) return text;
 		}
+		const note = m ? handoffSummary(m) : undefined;
+		if (note !== undefined) return noteTask(note);
 	}
 	return undefined;
 }

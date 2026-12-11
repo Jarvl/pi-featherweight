@@ -17,6 +17,8 @@ export interface FeatherweightEvents {
 		fromTokens?: number;
 		toTokens?: number;
 	};
+	/** A handoff note replaced the old turns. */
+	handoff: { reason: string; noteTokens: number; tokensBefore: number; modelWritten: boolean };
 }
 
 type Listener<T> = (payload: T) => void;

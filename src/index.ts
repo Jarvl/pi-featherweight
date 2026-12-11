@@ -10,6 +10,7 @@ import { registerAnchor } from "./anchor/index.ts";
 import { registerCaps } from "./caps/index.ts";
 import { UnreadTracker } from "./caps/unread.ts";
 import { EventBus } from "./events.ts";
+import { registerHandoff } from "./handoff/index.ts";
 import { registerMasking } from "./masking/index.ts";
 import { loadSettings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
@@ -27,6 +28,7 @@ export default function featherweight(pi: ExtensionAPI): void {
 	const unread = new UnreadTracker();
 	registerCaps(pi, settings, bus, { unread });
 	registerMasking(pi, settings, bus);
+	registerHandoff(pi, settings, bus);
 	// The anchor must be the last context handler, so it lands after every other change.
 	registerAnchor(pi, settings, unread);
 	registerTelemetry(pi, settings, bus);

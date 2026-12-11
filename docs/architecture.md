@@ -248,7 +248,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 
 1. **Measure first.** Repo skeleton, the `telemetry` module, and a baseline of stock pi at 64K and 32K on the task set, with thinking off and on.
 2. **Tail anchor and caps.** Tail anchor with a `plan` tool, tool output cap, AGENTS.md cap. Built. The rewrite of the system prompt into 12 rules or fewer was split out and is not built yet.
-3. **Observation masking, then handoff compaction**, replacing pi's default for small windows.
+3. **Observation masking, then handoff compaction**, replacing pi's default for small windows. Built. The harness writes the task, plan, files and tools-in-use parts of the note; the model writes status, facts, changes and dead ends. Large tool results kept after a handoff are moved out of context, so the first request after a handoff stays well under 20K at 64K.
 4. **Lean tool interface, tool-call repair and the repetition guard.**
 5. **Completion gate.**
 6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
