@@ -288,3 +288,67 @@ export function lastStop(events: readonly TimedEvent[]): { stopReason?: string; 
 	}
 	return {};
 }
+
+/** The gateway container's name on the task network: the only thing task containers can reach. */
+export const GATEWAY = "fw-swe-gw";
+
+/** One model server the gateway forwards to: gateway port -> host:port. */
+export interface Endpoint {
+	port: number;
+	host: string;
+	targetPort: number;
+}
+
+const URL_HEAD = /^(https?):\/\/(\[[^\]]+\]|[A-Za-z0-9.-]+)(?::(\d+))?/;
+
+/** The base URLs of the providers in pi's models.json. */
+export function providerBaseUrls(modelsJson: string): string[] {
+	const parsed = JSON.parse(modelsJson) as { providers?: Record<string, { baseUrl?: unknown }> };
+	return Object.values(parsed.providers ?? {})
+		.map((p) => p.baseUrl)
+		.filter((u): u is string => typeof u === "string" && URL_HEAD.test(u));
+}
+
+/** One gateway port per distinct host:port among the model servers' URLs, from `first` up. */
+export function planGateway(urls: readonly string[], first = 20001): Endpoint[] {
+	const out: Endpoint[] = [];
+	for (const url of urls) {
+		const m = URL_HEAD.exec(url);
+		if (!m) continue;
+		const host = m[2] as string;
+		const targetPort = m[3] ? Number(m[3]) : m[1] === "https" ? 443 : 80;
+		if (out.some((e) => e.host === host && e.targetPort === targetPort)) continue;
+		out.push({ port: first + out.length, host, targetPort });
+	}
+	return out;
+}
+
+/**
+ * Rewrites URLs on a model server's host:port to the gateway's port for it. URLs on any other
+ * host are left alone (and stay unreachable from the task containers).
+ */
+export function pointAtGateway(text: string, endpoints: readonly Endpoint[]): string {
+	return text.replace(
+		/(https?):\/\/(\[[^\]]+\]|[A-Za-z0-9.-]+)(?::(\d+))?/g,
+		(whole, scheme: string, host: string, port?: string) => {
+			const targetPort = port ? Number(port) : scheme === "https" ? 443 : 80;
+			const e = endpoints.find((x) => x.host === host && x.targetPort === targetPort);
+			return e ? `http://${GATEWAY}:${e.port}` : whole;
+		},
+	);
+}
+
+/** The gateway: a plain TCP forwarder, run with the bundle's Node. */
+export const GATEWAY_SCRIPT = `import net from "node:net";
+import { readFileSync } from "node:fs";
+const endpoints = JSON.parse(readFileSync("/fwb/gateway.json", "utf8"));
+for (const e of endpoints) {
+	net.createServer((client) => {
+		const upstream = net.connect(e.targetPort, e.host);
+		client.pipe(upstream).pipe(client);
+		const close = () => { client.destroy(); upstream.destroy(); };
+		client.on("error", close);
+		upstream.on("error", close);
+	}).listen(e.port, "0.0.0.0", () => console.log(\`\${e.port} -> \${e.host}:\${e.targetPort}\`));
+}
+`;
