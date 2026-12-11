@@ -74,6 +74,11 @@ export interface GateSettings {
 	outputFraction: number;
 	/** When the model stops with plan steps not done, remind it once per prompt. */
 	planNudge: boolean;
+	/**
+	 * Run the checks once before the model's first edit in a prompt, and send back only failures
+	 * that its change added. Off sends back any failure.
+	 */
+	baseline: boolean;
 }
 
 export interface RepairSettings {
@@ -187,6 +192,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		testTimeout: 300,
 		outputFraction: 0.05,
 		planNudge: true,
+		baseline: true,
 	},
 	repair: {
 		enabled: true,

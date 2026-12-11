@@ -1,0 +1,93 @@
+/**
+ * Names of the individual failures in a check's output (failed tests, type errors, lint
+ * findings), so a failure after the model's change can be compared with the same check before
+ * it. Line and column numbers and timings are dropped, since an edit shifts them.
+ */
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI escapes from check output
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+
+/** Lines naming one failed test. When a check prints any, only these count. */
+const TEST_PATTERNS: RegExp[] = [
+	// pytest short summary: "FAILED tests/test_x.py::test_y - AssertionError: ..."
+	/^(?:FAILED|ERROR) (\S+::\S+|\S+\.py)/,
+	// unittest and django: "FAIL: test_y (app.tests.T)", "ERROR: test_y (app.tests.T)"
+	/^(?:FAIL|ERROR): (\S+ \([^)]+\))/,
+	// TAP and node --test: "not ok 3 - name"
+	/^\s*not ok \d+ - (.+)$/,
+	// vitest and jest: " FAIL  test/a.test.ts > suite > name", " × name", "✕ name"
+	/^\s*(?:FAIL|×|✗|✕)\s+(.+)$/,
+	// go: "--- FAIL: TestX (0.00s)"
+	/^\s*--- FAIL: (\S+)/,
+	// cargo: "test tests::x ... FAILED"
+	/^test (\S+) \.\.\. FAILED/,
+];
+
+/** Lines naming one type error or lint finding, for checks that print no test names. */
+const FINDING_PATTERNS: RegExp[] = [
+	// tsc: "src/a.ts(3,1): error TS2304: Cannot find name 'x'."
+	/^(.+?)\(\d+,\d+\): (error TS\d+: .+)$/,
+	// file:line[:col]: message (mypy, ruff, eslint compact, gcc, flake8)
+	/^(\S+?):\d+(?::\d+)?:? ((?:error|warning)?:? ?.+)$/,
+];
+
+const clean = (s: string) =>
+	s
+		.replace(/\s*\(\d+(?:\.\d+)?\s*m?s\)\s*$/, "")
+		.replace(/\s+\d+(?:\.\d+)?\s*m?s$/, "")
+		.replace(/\b0x[0-9a-f]+\b/gi, "0x?")
+		.trim();
+
+function namesBy(lines: string[], patterns: RegExp[]): string[] {
+	const out = new Set<string>();
+	for (const line of lines) {
+		for (const re of patterns) {
+			const m = re.exec(line);
+			if (!m) continue;
+			const name = clean(m.slice(1).filter(Boolean).join(": "));
+			if (name) out.add(name);
+			break;
+		}
+	}
+	return [...out];
+}
+
+/**
+ * The failure names found in a check's output, without duplicates, in order: the failed tests
+ * when the output names any, else type errors and lint findings.
+ */
+export function failureNames(output: string): string[] {
+	const lines = output
+		.replace(ANSI, "")
+		.replace(/\r\n?/g, "\n")
+		.split("\n")
+		// Long lines (a failed assert printing a whole page) only need their start.
+		.map((l) => l.slice(0, 400).trimEnd())
+		.filter(Boolean);
+	const tests = namesBy(lines, TEST_PATTERNS);
+	return tests.length > 0 ? tests : namesBy(lines, FINDING_PATTERNS);
+}
+
+export interface Outcome {
+	code: number | null;
+	timedOut: boolean;
+	failures: string[];
+}
+
+/**
+ * Compares a failing check with the same check before the model's change. Returns the failures
+ * that are new, an empty list when everything that fails now already failed before, or
+ * undefined when it cannot tell (the check passed before, or there is no baseline).
+ */
+export function newFailures(before: Outcome | undefined, after: Outcome): string[] | undefined {
+	if (!before || (before.code === 0 && !before.timedOut)) return undefined;
+	if (after.timedOut) return before.timedOut ? [] : undefined;
+	if (before.timedOut) return undefined;
+	if (after.failures.length === 0 || before.failures.length === 0)
+		// No names to compare: the same exit code counts as the same failure.
+		return after.failures.length === 0 && before.failures.length === 0 && after.code === before.code
+			? []
+			: undefined;
+	const old = new Set(before.failures);
+	return after.failures.filter((f) => !old.has(f));
+}

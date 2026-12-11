@@ -66,6 +66,21 @@ function runScript(pm: PackageManager, script: string): string {
 	return `${pm} run ${script}`;
 }
 
+const RUNTIMES = new Set(["node", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "deno", "tsx"]);
+
+/**
+ * Whether a package.json script's program is there to run: a runtime, or a tool installed in
+ * node_modules. A repo whose JavaScript tools were never installed (say, a Python project that
+ * keeps a package.json for its browser tests) gets its checks from its other files instead.
+ */
+function installed(dir: string, script: string): boolean {
+	const first = script.trim().split(/\s+/)[0] ?? "";
+	const bin = /^(?:\.\/)?node_modules\/\.bin\/(.+)$/.exec(first);
+	if (bin) return hasLocalBin(dir, bin[1] as string);
+	if (RUNTIMES.has(first) || /[/\\]/.test(first) || first.includes("=")) return true;
+	return hasLocalBin(dir, first) || existsSync(join(dir, "node_modules"));
+}
+
 function nodeChecks(dir: string): Check[] {
 	const text = read(join(dir, "package.json"));
 	if (text === undefined) return [];
@@ -76,7 +91,7 @@ function nodeChecks(dir: string): Check[] {
 		return [];
 	}
 	const pm = packageManager(dir);
-	const has = (name: string) => typeof scripts[name] === "string";
+	const has = (name: string) => typeof scripts[name] === "string" && installed(dir, scripts[name] as string);
 	// npm's placeholder test script always fails.
 	const placeholder = /no test specified/.test(String(scripts.test ?? ""));
 	const checks: Check[] = [];
