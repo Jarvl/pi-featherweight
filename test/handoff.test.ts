@@ -225,7 +225,9 @@ describe("handoff hook", () => {
 	it("passes /compact instructions to the writer", async () => {
 		const { compact, write } = setup();
 		await compact({ reason: "manual", customInstructions: "the auth changes" });
-		expect((write.mock.calls[0]?.[0] as WriteRequest).user).toContain("focus on: the auth changes");
+		expect((write.mock.calls[0]?.[0] as WriteRequest | undefined)?.user).toContain(
+			"focus on: the auth changes",
+		);
 	});
 
 	function preparationAt(tokensBefore: number) {
@@ -247,7 +249,7 @@ describe("handoff hook", () => {
 		];
 		const [h] = pi.handlers.get("context") ?? [];
 		const r = (await h?.({ messages }, ctx)) as { messages: Msg[] };
-		const text = (r.messages[2]?.content as { text: string }[])[0]?.text ?? "";
+		const text = (r.messages[2]?.content as { text: string }[] | undefined)?.[0]?.text ?? "";
 		const saved = join(dir, "s1", "b1.full.txt");
 		expect(text).toContain("This bash output was moved out of context at the handoff");
 		expect(text).toContain(saved);
