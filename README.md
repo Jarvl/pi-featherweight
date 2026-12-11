@@ -85,7 +85,8 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   "caps": {
     "enabled": true,
     "toolOutputFraction": 0.15,
-    "contextFilesFraction": 0.03
+    "contextFilesFraction": 0.03,
+    "fileMap": true
   },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
@@ -99,11 +100,15 @@ Observation masking hides tool output older than the last `keepTurns` turns behi
 
 The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
 
-Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. A `read` of a file keeps its first lines and points back to the file at the next offset. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
+Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. When the model reads a whole file that is over the cap, it gets a map instead: the file's size, an outline with line numbers (Markdown headings, or top-level definitions in code and config), its first lines, and a hint to grep for what it needs or read a section with an offset and limit. Set `fileMap` to false to get the capped head instead. A capped read with an offset or limit starts with a warning naming the lines not shown, and points back to the file at the next offset. While part of a file is unread after a map or a capped read, the tail anchor lists it (up to 3 files) until a later read reaches it or the model greps the file. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
 
 Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
+
+## Measuring
+
+`scripts/eval-reads.mjs` asks questions about facts in three large generated files (early, middle and late in the file), several times each through `pi --mode json`, and reports how often the answer is right, the prompt tokens used, and how often the model searched. Copy it outside the repo, then run it once per branch with a different `--label`; the summary compares every label in the results file.
 
 ## Development
 

@@ -106,6 +106,8 @@ export interface AnchorOptions {
 	maxChars: number;
 	/** Whether the plan tool exists, so the anchor can point to it. */
 	planTool: boolean;
+	/** A line about files left partly unread by capped reads. */
+	unread?: string;
 }
 
 /** Builds the anchor text, or undefined when there is nothing to anchor (no user request yet). */
@@ -129,10 +131,15 @@ export function buildAnchor(messages: readonly MessageLike[], opts: AnchorOption
 	}
 
 	// The task gets what is left after the plan and error, but at least half the budget.
-	const fixed = planText.length + errorText.length + 16;
+	const unreadText = opts.unread ? clip(opts.unread, 400) : "";
+	const fixed = planText.length + errorText.length + unreadText.length + 24;
 	const taskBudget = Math.max(Math.floor(budget / 2), budget - fixed);
 	const parts = [`Task: ${clip(task, taskBudget)}`];
-	if (planText) parts.push(clip(planText, Math.max(0, budget - parts[0].length - errorText.length - 4)));
+	if (planText)
+		parts.push(
+			clip(planText, Math.max(0, budget - parts[0].length - errorText.length - unreadText.length - 8)),
+		);
+	if (unreadText) parts.push(unreadText);
 	if (errorText) parts.push(errorText);
 	return `<${ANCHOR_TAG}>\n${parts.join("\n\n")}\n</${ANCHOR_TAG}>`;
 }

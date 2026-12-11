@@ -309,7 +309,10 @@ describe("caps hooks", () => {
 			content: [{ type: "text", text: numbered(300) }],
 		});
 		const text = r.content[0]?.text ?? "";
-		expect(text.startsWith("line 0")).toBe(true);
+		expect(text).toMatch(
+			/^\[Partial read: showing lines 101-\d+ of logs\/app\.log\. Lines \d+-400 were not shown\. Grep the file or read from offset \d+/,
+		);
+		expect(text.split("\n")[1]).toBe("line 0");
 		expect(text).toMatch(/showing lines 101-\d+ of logs\/app\.log/);
 		expect(text).toMatch(/call read with path "logs\/app\.log" and offset \d+\.\]$/);
 		expect(existsSync(join(dir, "sess"))).toBe(false);
