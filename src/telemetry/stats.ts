@@ -37,6 +37,8 @@ export interface SessionSummary {
 	/** Tool results cut to the output cap, and the estimated tokens removed. */
 	capped: { count: number; cutTokens: number; counted: number };
 	handoffs: { count: number; avgNote: number; avgBefore: number; harnessOnly: number };
+	/** Repair and loop-guard actions, by kind. */
+	repairs: Record<string, number>;
 	/** Completion gate runs: checks passed, failures sent back, prompts it gave up on, plan reminders, seconds spent. */
 	gate: {
 		passed: number;
@@ -70,6 +72,8 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	const caps = mine.filter((r): r is CapRecord => r.ev === "cap");
 	const handoffs = mine.filter((r): r is HandoffRecord => r.ev === "handoff");
 	const gates = mine.filter((r): r is GateRecord => r.ev === "gate");
+	const repairs: Record<string, number> = {};
+	for (const r of mine) if (r.ev === "repair") repairs[r.kind] = (repairs[r.kind] ?? 0) + 1;
 
 	const estimated = calls.filter((c) => c.est !== undefined && c.est > 0 && c.prompt > 0);
 	const promptTotal = calls.reduce((a, c) => a + c.prompt, 0);
@@ -123,6 +127,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			avgBefore: Math.round(avg(handoffs.map((h) => h.before))),
 			harnessOnly: handoffs.filter((h) => !h.model).length,
 		},
+		repairs,
 		gate: {
 			passed: gates.filter((g) => g.result === "pass").length,
 			failed: gates.filter((g) => g.result === "fail").length,
@@ -193,6 +198,27 @@ export function formatSummary(s: SessionSummary): string {
 			`Handoffs: ${s.handoffs.count}, notes avg ${s.handoffs.avgNote} tokens, replacing avg ${s.handoffs.avgBefore} tokens of context${failed}`,
 		);
 	}
+	const r = s.repairs;
+	const edits = [
+		[r.duplicate, "duplicate warnings"],
+		[r.reverted, "broken edits undone"],
+		[r.syntax_warning, "syntax warnings"],
+		[r.indent_fixed, "edits with indentation fixed"],
+		[r.edit_hint, "edit-not-found hints"],
+		[r.tool_hint, "wrong-tool hints"],
+		[r.schema_hint, "argument hints"],
+	]
+		.filter(([n]) => n)
+		.map(([n, what]) => `${n} ${what}`);
+	if (edits.length) lines.push(`Repairs: ${edits.join(", ")}`);
+	const loops = [
+		[r.repeat_warn, "reminders"],
+		[r.repeat_block, "blocked calls"],
+		[r.loop_stop, "runs stopped"],
+	]
+		.filter(([n]) => n)
+		.map(([n, what]) => `${n} ${what}`);
+	if (loops.length) lines.push(`Loop guard: ${loops.join(", ")}`);
 	const g = s.gate;
 	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart > 0) {
 		const parts = [`${g.passed} passed`, `${g.failed} failures sent back`];
