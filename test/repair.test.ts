@@ -185,15 +185,16 @@ describe("repair hooks", () => {
 
 	it("undoes an edit that breaks a file that parsed before", async () => {
 		const { tool, events } = setup();
-		const file = join(dir, "a.ts");
-		const good = "export function f() {\n\treturn 1;\n}\n";
+		// JavaScript, so the check does not depend on a typescript package next to the temp folder.
+		const file = join(dir, "a.js");
+		const good = "function f() {\n\treturn 1;\n}\n";
 		writeFileSync(file, good);
-		const r = await tool("edit", { path: "a.ts", edits: [{ oldText: "}\n", newText: "\n" }] }, () =>
-			writeFileSync(file, "export function f() {\n\treturn 1;\n\n"),
+		const r = await tool("edit", { path: "a.js", edits: [{ oldText: "}\n", newText: "\n" }] }, () =>
+			writeFileSync(file, "function f() {\n\treturn 1;\n\n"),
 		);
 		expect(r?.isError).toBe(true);
 		expect(r?.content[0]?.text).toContain(
-			"Undone: this edit left a.ts with a syntax error, so the file was put back the way it was before the call.",
+			"Undone: this edit left a.js with a syntax error, so the file was put back the way it was before the call.",
 		);
 		expect(readFileSync(file, "utf8")).toBe(good);
 		expect(events).toEqual([{ kind: "reverted", tool: "edit" }]);
