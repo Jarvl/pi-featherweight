@@ -40,6 +40,11 @@ export interface ToolSettings {
 	 * the same turn as a masking batch. 0 never unloads.
 	 */
 	idleTurns: number;
+	/**
+	 * Keep the prompt snippets and guidelines of tools outside the allowlist out of the system
+	 * prompt, and show a tool's guidelines in the tool_search result that loads it instead.
+	 */
+	moveHints: boolean;
 }
 
 export interface HandoffSettings {
@@ -165,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		maxResults: 6,
 		minRelativeScore: 0.25,
 		idleTurns: 10,
+		moveHints: true,
 	},
 	handoff: {
 		enabled: true,

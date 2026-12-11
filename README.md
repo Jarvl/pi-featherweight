@@ -67,7 +67,8 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "maxLoad": 3,
     "maxResults": 6,
     "minRelativeScore": 0.25,
-    "idleTurns": 10
+    "idleTurns": 10,
+    "moveHints": true
   },
   "masking": {
     "enabled": true,
@@ -124,7 +125,7 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
 }
 ```
 
-`tools.allow` is the only set of tools the model sees at the start of a session. Every other tool, including tools from community packages and MCP servers, stays off until the model finds it with `tool_search`, which loads up to `maxLoad` matches whose score is at least `minRelativeScore` of the best match's. Weaker matches are listed but not loaded. See [docs/mcp.md](docs/mcp.md) for MCP servers.
+`tools.allow` is the only set of tools the model sees at the start of a session. Every other tool, including tools from community packages and MCP servers, stays off until the model finds it with `tool_search`, which loads up to `maxLoad` matches whose score is at least `minRelativeScore` of the best match's. Weaker matches are listed but not loaded. A tool that a tool call turns on itself (pi-web-access's `web_enable` does this) stays on the same way. With `moveHints` on, tools outside the allowlist add nothing to the system prompt, even after `tool_search` loads them: their one-line snippet and usage notes come back in the `tool_search` result that loads them (a snippet that only repeats the description is left out). The system prompt text then stays the same for the whole session, and the notes are shown once instead of in every request. Whether this also saves prompt processing depends on the model's chat template: where the system prompt comes before the tool list, loading a tool no longer reprocesses the tool list. Qwen3.5's template puts the tool list first, so there a load reprocesses from the new tool onward either way. See [docs/mcp.md](docs/mcp.md) for MCP servers.
 
 Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, `batchTurns` turns at a time so the prompt is rebuilt once per batch. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
@@ -165,7 +166,7 @@ pi starts compaction when the context passes the window minus its `compaction.re
 
 Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
 
-Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine.
+Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine. The system and tools slots are counted exactly with llama.cpp's `/tokenize` each time the system prompt or tool set changes; the other slots split the rest of the reported prompt tokens by their share of characters.
 
 ## Measuring
 

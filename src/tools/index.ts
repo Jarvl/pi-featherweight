@@ -19,6 +19,7 @@ import {
 	CATALOG_TOOL_NAME,
 	desiredActive,
 	firstLine,
+	isAllowed,
 	searchable,
 	searchDocument,
 	signature,
@@ -42,6 +43,8 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 	let turns = 0;
 	/** The turn (as counted in `turns`) each loaded tool was loaded or last called. */
 	const lastUsed = new Map<string, number>();
+	/** Prompt snippets kept out of the system prompt, shown in the tool_search result instead. */
+	const snippets = new Map<string, string>();
 
 	const apply = () => {
 		const want = desiredActive(pi.getAllTools(), cfg.allow, loaded);
@@ -87,6 +90,15 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 				text = "No matching tools found.";
 			} else {
 				text = `Loaded ${toLoad.length} tool${toLoad.length === 1 ? "" : "s"}, usable from your next message:\n${toLoad.map(line).join("\n")}`;
+				// Their prompt guidelines are kept out of the system prompt, so they come here, once.
+				if (cfg.moveHints) {
+					const all = new Map(pi.getAllTools().map((t) => [t.name, t]));
+					const hints = toolHints(
+						toLoad.map((n) => all.get(n)).filter((t) => t !== undefined),
+						snippets,
+					);
+					if (hints) text += `\n${hints}`;
+				}
 				if (rest.length > 0) {
 					text += `\nOther matches, not loaded (search the exact name to load one):\n${rest.map(line).join("\n")}`;
 				}
@@ -114,8 +126,13 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 
 	// Packages and MCP servers can register or re-enable tools after startup, so check again
 	// before each run and each turn. This changes the declared set only when something drifted.
-	pi.on("before_agent_start", () => {
+	pi.on("before_agent_start", (event) => {
 		apply();
+		// Tools outside the allowlist add nothing to the system prompt, even once loaded, so the
+		// prompt (and llama's cache of it) stays the same all session. An empty snippet and no
+		// guidelines here override pi's own for the whole run, turns included.
+		if (cfg.moveHints && event.systemPromptOptions)
+			stripHints(event.systemPromptOptions, pi.getAllTools(), cfg.allow, snippets);
 		return undefined;
 	});
 	pi.on("turn_start", () => {
@@ -133,8 +150,24 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 		return undefined;
 	});
 
+	// A tool can turn on other tools itself (pi-web-access's web_enable does). Keep those on as if
+	// tool_search had loaded them, so the next apply() doesn't turn them off again a request later,
+	// which would change the declared tools twice. They still unload when idle.
+	const activeAtStart = new Map<string, Set<string>>();
+	pi.on("tool_execution_start", (event) => {
+		activeAtStart.set(event.toolCallId, new Set(pi.getActiveTools()));
+	});
 	pi.on("tool_execution_end", (event) => {
 		if (loaded.has(event.toolName)) lastUsed.set(event.toolName, turns);
+		const before = activeAtStart.get(event.toolCallId);
+		activeAtStart.delete(event.toolCallId);
+		if (!before || event.isError) return;
+		const want = new Set(desiredActive(pi.getAllTools(), cfg.allow, loaded));
+		const adopted = pi.getActiveTools().filter((name) => !before.has(name) && !want.has(name));
+		for (const name of adopted) {
+			loaded.add(name);
+			lastUsed.set(name, turns);
+		}
 	});
 
 	// A change to the tool set made in turn_end applies to the next request. Unload there, and only
@@ -157,4 +190,42 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 		bus?.emit("unload", { tools: idle, idleTurns: cfg.idleTurns });
 		return undefined;
 	});
+}
+
+/**
+ * Clears the prompt snippet and guidelines of every tool outside the allowlist.
+ * The cleared snippets are saved in `snippets`, so tool_search can show them on load.
+ */
+export function stripHints(
+	options: { toolSnippets: Record<string, string>; toolGuidelines: Record<string, string[]> },
+	tools: readonly { name: string }[],
+	allow: readonly string[],
+	snippets?: Map<string, string>,
+): void {
+	for (const { name } of tools) {
+		if (isAllowed(name, allow)) continue;
+		const snippet = options.toolSnippets[name];
+		if (snippet && snippets) snippets.set(name, snippet);
+		options.toolSnippets[name] = "";
+		options.toolGuidelines[name] = [];
+	}
+}
+
+/**
+ * The prompt snippet and guidelines of loaded tools, for the tool_search result. A snippet
+ * that only repeats the tool's description is left out.
+ */
+export function toolHints(
+	tools: readonly { name: string; description?: string; promptGuidelines?: readonly string[] }[],
+	snippets: ReadonlyMap<string, string> = new Map(),
+): string {
+	const parts: string[] = [];
+	for (const t of tools) {
+		const lines: string[] = [];
+		const snippet = snippets.get(t.name)?.trim();
+		if (snippet && snippet !== t.description?.trim()) lines.push(snippet);
+		for (const g of t.promptGuidelines ?? []) if (g.trim()) lines.push(g.trim());
+		if (lines.length) parts.push(`Notes for ${t.name}:\n${lines.map((l) => `- ${l}`).join("\n")}`);
+	}
+	return parts.join("\n");
 }

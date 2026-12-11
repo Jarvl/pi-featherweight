@@ -4,18 +4,28 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type CountTokens, type RequestAuth, type TokenModel, tokenCounter } from "../caps/tokenize.ts";
 import type { EventBus } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { settingsForModel } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
-import { estimateTokens, measureSlots, type SlotSizes, slotsToTokens } from "./slots.ts";
+import {
+	type ExactSlot,
+	estimateTokens,
+	fixedTexts,
+	measureSlots,
+	type SlotSizes,
+	slotsToTokens,
+} from "./slots.ts";
 import { formatSummary, latestSession, summarizeSession } from "./stats.ts";
 import { extractTimings, type LlamaTimings } from "./timings.ts";
 
 interface PendingCall {
 	startedAt: number;
 	slotChars?: SlotSizes;
+	/** Exact token counts of the system prompt and tool declarations, where /tokenize answered. */
+	exact?: Partial<Record<ExactSlot, Promise<number | undefined>>>;
 	timings?: LlamaTimings;
 }
 
@@ -34,7 +44,20 @@ function loadedTools(result: unknown): string[] | undefined {
 	return Array.isArray(loaded) && loaded.every((x) => typeof x === "string") ? loaded : undefined;
 }
 
-export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
+export interface TelemetryOptions {
+	/** Builds the token counter for a model; tests replace it. */
+	counter?: (model: TokenModel | undefined, auth: () => Promise<RequestAuth | undefined>) => CountTokens;
+}
+
+export function registerTelemetry(
+	pi: ExtensionAPI,
+	settings: Settings,
+	bus?: EventBus,
+	opts: TelemetryOptions = {},
+): void {
+	const makeCounter = opts.counter ?? ((model, auth) => tokenCounter(model, { auth }));
+	// The system prompt and tool set rarely change, so each is counted once per distinct text.
+	const counts = new Map<ExactSlot, { key: string; tokens: Promise<number | undefined> }>();
 	const cfg = settings.telemetry;
 	const log = new TelemetryLog(cfg.dir, (err) =>
 		console.error(`[featherweight] telemetry write failed: ${err.message}`),
@@ -159,11 +182,29 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 		pending = { startedAt: Date.now() };
 	});
 
-	pi.on("context_with_system", (event) => {
+	pi.on("context_with_system", (event, ctx) => {
 		// The tool set is final for this call once the context is built, after other modules' hooks.
 		logToolsetIfChanged();
 		if (!pending) pending = { startedAt: Date.now() };
 		pending.slotChars = measureSlots(event.messages);
+		const texts = fixedTexts(event.messages);
+		const exact: Partial<Record<ExactSlot, Promise<number | undefined>>> = {};
+		for (const slot of ["system", "tools"] as const) {
+			const text = texts[slot];
+			const key = `${ctx.model?.id ?? ""}\n${text}`;
+			let entry = counts.get(slot);
+			if (entry?.key !== key) {
+				const count = makeCounter(ctx.model, async () => {
+					if (!ctx.model || !ctx.modelRegistry) return undefined;
+					const r = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+					return r.ok ? { apiKey: r.apiKey, headers: r.headers, baseUrl: r.baseUrl } : undefined;
+				});
+				entry = { key, tokens: text ? count(text).catch(() => undefined) : Promise.resolve(0) };
+				counts.set(slot, entry);
+			}
+			exact[slot] = entry.tokens;
+		}
+		pending.exact = exact;
 		return undefined;
 	});
 
@@ -172,7 +213,7 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 		if (timings && pending) pending.timings = timings;
 	});
 
-	pi.on("message_end", (event, ctx) => {
+	pi.on("message_end", async (event, ctx) => {
 		const msg = event.message;
 		if (msg.role !== "assistant") return;
 		const usage = msg.usage;
@@ -180,6 +221,11 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 		const prompt = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
 		const call = pending ?? { startedAt: Date.now() };
 		pending = undefined;
+		const exact: Partial<Record<ExactSlot, number>> = {};
+		for (const slot of ["system", "tools"] as const) {
+			const n = await call.exact?.[slot];
+			if (n !== undefined) exact[slot] = n;
+		}
 		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
 		void log.append({
 			t: now(),
@@ -187,7 +233,7 @@ export function registerTelemetry(pi: ExtensionAPI, settings: Settings, bus?: Ev
 			session,
 			model: msg.model,
 			window,
-			slots: slotsToTokens(call.slotChars ?? { system: 0, tools: 0, turns: 0 }, prompt || undefined),
+			slots: slotsToTokens(call.slotChars ?? { system: 0, tools: 0, turns: 0 }, prompt || undefined, exact),
 			est: call.slotChars ? estimateTokens(call.slotChars) : undefined,
 			prompt,
 			cached: call.timings?.cachedTokens ?? usage?.cacheRead ?? 0,

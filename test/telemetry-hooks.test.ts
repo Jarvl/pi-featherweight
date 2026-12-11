@@ -111,6 +111,54 @@ describe("telemetry hooks", () => {
 		expect(printed.at(-1)).toContain("1 model calls");
 	});
 
+	it("counts the system prompt and tools exactly, once per distinct text", async () => {
+		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir } });
+		const pi = fakePi();
+		const counted: string[] = [];
+		registerTelemetry(pi.api, settings, undefined, {
+			counter: () => async (text) => {
+				counted.push(text);
+				return text.startsWith("s") ? 300 : 120;
+			},
+		});
+		const ctx = { model: { id: "m" }, sessionManager: { getSessionId: () => "s" } };
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		for (const [turns, input] of [
+			["u".repeat(1000), 600],
+			["\u4e2d".repeat(1000), 1300],
+		] as const) {
+			await pi.emit("turn_start", {}, ctx);
+			await pi.emit(
+				"context_with_system",
+				{
+					messages: [
+						{ role: "system", content: "s".repeat(1200), toolsAdded: [{ name: "read" }] },
+						{ role: "user", content: turns },
+					],
+				},
+				ctx,
+			);
+			await pi.emit(
+				"message_end",
+				{
+					message: {
+						role: "assistant",
+						model: "m",
+						usage: { input, cacheRead: 0, cacheWrite: 0, output: 1 },
+					},
+				},
+				ctx,
+			);
+		}
+		await new Promise((r) => setTimeout(r, 20));
+		const calls = (await new TelemetryLog(dir).readRecent(1)).filter((r) => r.ev === "call");
+		expect(calls.map((c) => (c.ev === "call" ? [c.slots.system, c.slots.tools] : []))).toEqual([
+			[300, 120],
+			[300, 120],
+		]);
+		expect(counted).toHaveLength(2);
+	});
+
 	it("registers no hooks when disabled, but keeps the stats command", () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir, enabled: false } });
 		const pi = fakePi();
