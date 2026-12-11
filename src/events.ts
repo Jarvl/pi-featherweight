@@ -22,8 +22,14 @@ export interface FeatherweightEvents {
 	/**
 	 * The completion gate ran. `pass`: all checks passed. `fail`: a failure went back to the model.
 	 * `gave_up`: checks still failed after the last round. `plan`: unfinished plan steps went back.
+	 * `cannot_start`: a check could not start, so the gate is off for the session.
 	 */
-	gate: { result: "pass" | "fail" | "gave_up" | "plan"; check?: string; round: number; ms: number };
+	gate: {
+		result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start";
+		check?: string;
+		round: number;
+		ms: number;
+	};
 }
 
 type Listener<T> = (payload: T) => void;

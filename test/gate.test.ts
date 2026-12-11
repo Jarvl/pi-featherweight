@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { detectChecks, parseAgentsBlock } from "../src/gate/detect.ts";
-import { GATE_MESSAGE_TYPE, type RunResult, registerGate, tailOf } from "../src/gate/index.ts";
+import { couldNotStart, GATE_MESSAGE_TYPE, type RunResult, registerGate, tailOf } from "../src/gate/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
 import { fakePi } from "./fake-pi.ts";
@@ -86,6 +86,19 @@ describe("check detection", () => {
 	});
 });
 
+describe("checks that cannot start", () => {
+	it("tells setup problems from failures", () => {
+		const r = (code: number | null, output: string, timedOut = false) =>
+			couldNotStart({ code, output, timedOut });
+		expect(r(127, "bash: tsc: command not found")).toBe("bash: tsc: command not found");
+		expect(r(9009, "")).toBe("exit code 9009");
+		expect(r(null, "Working directory does not exist: /x")).toBe("Working directory does not exist: /x");
+		expect(r(null, "", true)).toBeUndefined();
+		expect(r(2, "src/a.ts(3,1): error TS2304: Cannot find name 'x'.")).toBeUndefined();
+		expect(r(1, "Error: ENOENT: no such file or directory, open 'x.json'")).toBeUndefined();
+	});
+});
+
 describe("failure output", () => {
 	it("keeps the end, cut at a line, without colour codes", () => {
 		expect(tailOf("\u001b[31merror\u001b[0m\r\n", 100)).toEqual({ text: "error", cut: false });
@@ -107,7 +120,10 @@ describe("gate hook", () => {
 		const events: FeatherweightEvents["gate"][] = [];
 		bus.on("gate", (e) => events.push(e));
 		let tree = "clean";
-		const run = vi.fn(async (_cmd: string) => results.shift() ?? { code: 0, output: "ok", timedOut: false });
+		const run = vi.fn(
+			async (_cmd: string, _cwd?: string, _opts?: unknown) =>
+				results.shift() ?? { code: 0, output: "ok", timedOut: false },
+		);
 		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir }, gate: over });
 		registerGate(pi.api, settings, bus, {
 			run,
@@ -129,11 +145,21 @@ describe("gate hook", () => {
 			model: { id: "m", contextWindow: 10000 },
 			sessionManager: { getSessionId: () => "s1" },
 			signal: undefined as AbortSignal | undefined,
+			pending: false,
+			hasPendingMessages: () => ctx.pending,
 		};
-		const settle = async (messages: Msg[] = [], outcome = "completed") => {
-			const [h] = pi.handlers.get("agent_before_settle") ?? [];
+		const final: Msg = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] };
+		const settle = async (messages: Msg[] = [], outcome = "completed", message: Msg = final) => {
+			const [h] = pi.handlers.get("turn_end") ?? [];
 			return (await h?.(
-				{ outcome, entries: [], continue: false, context: { contextMessages: messages } },
+				{
+					outcome,
+					message,
+					toolResults: [],
+					entries: [],
+					continue: false,
+					context: { contextMessages: messages },
+				},
 				ctx,
 			)) as { entries: { customType: string; content: string }[]; continue: boolean } | undefined;
 		};
@@ -240,6 +266,64 @@ describe("gate hook", () => {
 		expect(text).not.toContain("test line 0\n");
 		// 5% of 10,000 tokens at 4 characters per token, plus the message around it.
 		expect(text.length).toBeLessThan(2000 + 600);
+	});
+
+	it("runs only on a final answer, and not while user messages are queued", async () => {
+		const { settle, prompt, edit, run, ctx } = setup([]);
+		await prompt();
+		await edit();
+		const toolTurn = {
+			role: "assistant",
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "x", name: "read" }],
+		};
+		expect(await settle([], "completed", toolTurn)).toBeUndefined();
+		ctx.pending = true;
+		expect(await settle()).toBeUndefined();
+		expect(run).not.toHaveBeenCalled();
+		ctx.pending = false;
+		expect(await settle()).toBeUndefined();
+		expect(run).toHaveBeenCalledTimes(2);
+	});
+
+	it("passes the run's abort signal to the check and stops when it fires", async () => {
+		const ac = new AbortController();
+		const { settle, prompt, edit, run, ctx, events } = setup([]);
+		ctx.signal = ac.signal;
+		run.mockImplementationOnce(async () => {
+			ac.abort();
+			return { code: null, output: "aborted", timedOut: false };
+		});
+		await prompt();
+		await edit();
+		expect(await settle()).toBeUndefined();
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(run.mock.calls[0]?.[2]).toMatchObject({ signal: ac.signal });
+		expect(events).toEqual([]);
+	});
+
+	it("treats a check that cannot start as a setup problem for the user", async () => {
+		const { settle, prompt, edit, run, notify, events, setStatus } = setup([
+			{
+				code: 1,
+				output:
+					"\n> typecheck\n> tsc\n\n'\"node\"' is not recognized as an internal or external command,\noperable program or batch file.",
+				timedOut: false,
+			},
+		]);
+		await prompt();
+		await edit();
+		expect(await settle()).toBeUndefined();
+		expect(notify).toHaveBeenCalledWith(
+			expect.stringContaining("could not start, so the gate is off"),
+			"warning",
+		);
+		expect(setStatus).toHaveBeenLastCalledWith("fw-gate", "checks: off, `npm run typecheck` could not start");
+		expect(events.map((e) => e.result)).toEqual(["cannot_start"]);
+		// Off for the rest of the session.
+		await edit();
+		expect(await settle()).toBeUndefined();
+		expect(run).toHaveBeenCalledTimes(1);
 	});
 
 	it("skips aborted runs", async () => {

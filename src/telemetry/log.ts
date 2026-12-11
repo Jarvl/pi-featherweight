@@ -109,7 +109,7 @@ export interface GateRecord {
 	t: string;
 	ev: "gate";
 	session: string;
-	result: "pass" | "fail" | "gave_up" | "plan";
+	result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start";
 	check?: string;
 	round: number;
 	ms: number;

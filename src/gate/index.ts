@@ -1,7 +1,8 @@
 /**
  * Completion gate: when the model says it is done and files changed, run the repo's checks
  * (cheapest first, stopping at the first failure) and send a failure back as the next message.
- * Uses pi's `agent_before_settle` hook, which runs just before a run ends and can continue it.
+ * Runs in pi's `turn_end` hook on a turn that ends with a final answer: the run is still active
+ * there, so Escape aborts a running check, and the hook can add a message and continue.
  */
 
 import { createHash } from "node:crypto";
@@ -100,6 +101,33 @@ export function tailOf(output: string, maxChars: number): { text: string; cut: b
 	return { text, cut: true };
 }
 
+/** An assistant message with text and no tool calls, which ends the run unless something continues it. */
+function isFinalAnswer(message: unknown): boolean {
+	const m = message as { role?: string; stopReason?: string; content?: unknown };
+	if (m?.role !== "assistant" || m.stopReason !== "stop") return false;
+	return !(Array.isArray(m.content) && m.content.some((p: { type?: string }) => p?.type === "toolCall"));
+}
+
+const START_ERRORS = [
+	/is not recognized as an internal or external command/i,
+	/: command not found/,
+	/^(?:\S*sh: )?\S+: not found$/m,
+	/\bspawn \S+ ENOENT\b/,
+];
+
+/**
+ * Why a check could not start (shell or program missing), or undefined if it ran. Exit code 127
+ * is "command not found" in POSIX shells, 9009 in cmd.exe.
+ */
+export function couldNotStart(r: RunResult): string | undefined {
+	if (r.timedOut) return undefined;
+	const head = r.output.replace(ANSI, "").split(/\r?\n/).slice(0, 15);
+	const line = head.find((l) => START_ERRORS.some((re) => re.test(l)))?.trim();
+	if (r.code === null) return line ?? (head.filter(Boolean).at(-1)?.trim() || "the shell did not start");
+	if (r.code === 127 || r.code === 9009) return line ?? `exit code ${r.code}`;
+	return line;
+}
+
 const stepList = (steps: PlanStep[]) => steps.map((s) => `- ${s.text}`).join("\n");
 
 export function registerGate(
@@ -123,6 +151,8 @@ export function registerGate(
 	let edited = false;
 	let lastPrint: string | undefined;
 	let lastFailed = false;
+	// Set when a check could not start; the gate stays off for the session.
+	let broken = false;
 
 	const checksFor = (cwd: string) => {
 		if (detectedFor !== cwd) {
@@ -143,6 +173,7 @@ export function registerGate(
 
 	pi.on("session_start", (_event, ctx) => {
 		detectedFor = "";
+		broken = false;
 		setStatus(ctx, statusText(checksFor(ctx.cwd)));
 	});
 
@@ -161,8 +192,11 @@ export function registerGate(
 		if (event.toolName === "plan") planned = true;
 	});
 
-	pi.on("agent_before_settle", async (event, ctx) => {
-		if (event.outcome !== "completed" || ctx.signal?.aborted) return undefined;
+	pi.on("turn_end", async (event, ctx) => {
+		if (event.outcome !== "completed" || !isFinalAnswer(event.message) || ctx.signal?.aborted)
+			return undefined;
+		// Steering messages queued by the user come first.
+		if (ctx.hasPendingMessages()) return undefined;
 		const send = (text: string, details: Record<string, unknown>) => ({
 			entries: [
 				{
@@ -191,7 +225,7 @@ export function registerGate(
 		}
 
 		const d = checksFor(ctx.cwd);
-		if (d.checks.length === 0) return undefined;
+		if (d.checks.length === 0 || broken) return undefined;
 		// Run only after changes since the prompt started or since the last check.
 		const print = await fingerprint(ctx.cwd);
 		const changed = edited || (print !== undefined && print !== lastPrint);
@@ -212,8 +246,9 @@ export function registerGate(
 			setStatus(ctx, `checks: running ${check.command}`);
 			const timeoutSeconds =
 				check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout;
-			const result = await run(check.command, ctx.cwd, { timeoutSeconds, signal: ctx.signal });
-			if (ctx.signal?.aborted) {
+			const signal = ctx.signal;
+			const result = await run(check.command, ctx.cwd, { timeoutSeconds, signal });
+			if (signal?.aborted || ctx.signal?.aborted) {
 				setStatus(ctx, statusText(d));
 				return undefined;
 			}
@@ -232,8 +267,21 @@ export function registerGate(
 			bus?.emit("gate", { result: "pass", round: rounds, ms });
 			return undefined;
 		}
-		lastFailed = true;
 		const { check, result } = failed;
+		// A check that cannot start is a setup problem for the user, not something for the model to fix.
+		const startError = couldNotStart(result);
+		if (startError !== undefined) {
+			broken = true;
+			bus?.emit("gate", { result: "cannot_start", check: check.command, round: rounds, ms });
+			setStatus(ctx, `checks: off, \`${check.command}\` could not start`);
+			if (ctx.hasUI)
+				ctx.ui.notify(
+					`[featherweight] Completion check \`${check.command}\` could not start, so the gate is off until pi restarts: ${startError}`,
+					"warning",
+				);
+			return undefined;
+		}
+		lastFailed = true;
 		if (rounds >= cfg.maxRounds) {
 			bus?.emit("gate", { result: "gave_up", check: check.command, round: rounds, ms });
 			if (ctx.hasUI)
@@ -267,7 +315,7 @@ export function registerGate(
 				: `failed with exit code ${result.code}`;
 		const shown = tail.cut ? `The end of its output:${saved}` : "Its output:";
 		return send(
-			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}. ${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause, then give your final answer. If the failure is unrelated to your task, say so instead of changing unrelated code.`,
+			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}. ${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), or the failure is unrelated to your task, do not change anything; say so in your final answer.`,
 			{ kind: "check", command: check.command, code: result.code, round: rounds },
 		);
 	});

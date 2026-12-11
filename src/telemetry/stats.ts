@@ -38,7 +38,14 @@ export interface SessionSummary {
 	capped: { count: number; cutTokens: number; counted: number };
 	handoffs: { count: number; avgNote: number; avgBefore: number; harnessOnly: number };
 	/** Completion gate runs: checks passed, failures sent back, prompts it gave up on, plan reminders, seconds spent. */
-	gate: { passed: number; failed: number; gaveUp: number; plan: number; seconds: number };
+	gate: {
+		passed: number;
+		failed: number;
+		gaveUp: number;
+		plan: number;
+		cannotStart: number;
+		seconds: number;
+	};
 	/** Average chars/4 estimate and llama.cpp's real prompt count, over calls that have both. */
 	estimate?: { est: number; real: number };
 }
@@ -121,6 +128,7 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			failed: gates.filter((g) => g.result === "fail").length,
 			gaveUp: gates.filter((g) => g.result === "gave_up").length,
 			plan: gates.filter((g) => g.result === "plan").length,
+			cannotStart: gates.filter((g) => g.result === "cannot_start").length,
 			seconds: Math.round(gates.reduce((n, g) => n + g.ms, 0) / 1000),
 		},
 		estimate: estimated.length
@@ -186,10 +194,11 @@ export function formatSummary(s: SessionSummary): string {
 		);
 	}
 	const g = s.gate;
-	if (g.passed + g.failed + g.gaveUp + g.plan > 0) {
+	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart > 0) {
 		const parts = [`${g.passed} passed`, `${g.failed} failures sent back`];
 		if (g.gaveUp) parts.push(`${g.gaveUp} still failing after the last round`);
 		if (g.plan) parts.push(`${g.plan} unfinished-plan reminders`);
+		if (g.cannotStart) parts.push(`${g.cannotStart} could not start`);
 		lines.push(`Completion checks: ${parts.join(", ")}, ${g.seconds} s running checks`);
 	}
 	if (s.estimate) {
