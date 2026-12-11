@@ -1,0 +1,59 @@
+{
+	"prompt": "Add an optional `currency` field to orders: a 3-letter uppercase code such as \"EUR\", defaulting to \"USD\" when it isn't given. Add it to the Order model, validate it (reject anything that isn't 3 uppercase letters), accept it when creating an order and include it in the order JSON (key `currency`), document it in the Order table in docs/API.md, and add tests for it to test/api.ts. Other entities must not change. `npm test` must pass.",
+	"allowed": [
+		"src/**",
+		"test/**",
+		"docs/**"
+	],
+	"hidden": [
+		"test/hidden_currency.ts"
+	],
+	"checks": [
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		},
+		{
+			"file": "docs/API.md",
+			"match": "`currency`"
+		},
+		{
+			"file": "test/api.ts",
+			"match": "currency"
+		}
+	],
+	"solutionEdits": [
+		{
+			"file": "src/models.ts",
+			"find": "\t/** Whether payment has cleared. */\n\tpaid: boolean;",
+			"replace": "\t/** Whether payment has cleared. */\n\tpaid: boolean;\n\t/** ISO 4217 code, default USD. */\n\tcurrency: string;"
+		},
+		{
+			"file": "src/validate.ts",
+			"find": "\tif (expectType(problems, \"paid\", input.paid, \"boolean\")) {\n\t}",
+			"replace": "\tif (expectType(problems, \"paid\", input.paid, \"boolean\")) {\n\t}\n\tif (input.currency === undefined) input.currency = \"USD\";\n\telse if (typeof input.currency !== \"string\" || !/^[A-Z]{3}$/.test(input.currency)) problems.push(\"currency is invalid\");"
+		},
+		{
+			"file": "src/serialize.ts",
+			"find": "\t\tpaid: x.paid,",
+			"replace": "\t\tpaid: x.paid,\n\t\tcurrency: x.currency,"
+		},
+		{
+			"file": "src/serialize.ts",
+			"find": "\t\tpaid: json.paid,",
+			"replace": "\t\tpaid: json.paid,\n\t\tcurrency: json.currency,"
+		},
+		{
+			"file": "docs/API.md",
+			"find": "| `paid` | boolean | yes | Whether payment has cleared |",
+			"replace": "| `paid` | boolean | yes | Whether payment has cleared |\n| `currency` | string | no | ISO 4217 code, default USD |"
+		},
+		{
+			"file": "test/api.ts",
+			"find": "test(\"rejects a duplicate\"",
+			"replace": "test(\"currency defaults to USD\", () => assert.equal(createOrder(order).body.currency, \"USD\"));\ntest(\"rejects a duplicate\""
+		}
+	]
+}

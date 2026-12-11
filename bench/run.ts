@@ -118,6 +118,8 @@ interface TaskSpec {
 	checks: Check[];
 	/** For --self-test: the answer that should pass a task checked by its answer. */
 	solutionAnswer?: string;
+	/** For --self-test: text replacements that solve the task, for generated files. */
+	solutionEdits?: { file: string; find: string; replace: string }[];
 }
 
 const modelsFile = resolve(opt("models", join(BENCH, "models.json")) as string);
@@ -281,6 +283,12 @@ async function selfTest(): Promise<boolean> {
 		const dir2 = await prepare(task);
 		const solution = join(TASKS_DIR, task.id, "solution");
 		if (existsSync(solution)) cpSync(solution, dir2, { recursive: true });
+		for (const e of task.solutionEdits ?? []) {
+			const path = join(dir2, e.file);
+			const text = readFileSync(path, "utf8");
+			if (!text.includes(e.find)) throw new Error(`${task.id}: solution edit text not found in ${e.file}`);
+			writeFileSync(path, text.replace(e.find, e.replace));
+		}
 		const scope = outOfScope(changedFiles(before, snapshot(dir2)), task.allowed);
 		const solved = await evaluate(task, dir2, task.solutionAnswer ?? "", scope);
 		rmSync(dir2, { recursive: true, force: true });

@@ -59,5 +59,10 @@ For a remote model these include the network, so the summary flags them as not c
 | `split-module` | Move two functions into a new module and fix every import (several steps) |
 | `long-logs` | Count ERROR lines in six logs (about 50K tokens if read whole), with WARN lines that mention ERROR as decoys |
 | `python-fix` | Fix a Python bug so `unittest` passes |
+| `bug-hunt` | A wrong checkout total in a shop backend of about 40K tokens: trace checkout → cart → pricing → a 1,500-line discounts file to the bug |
+| `trace-request` | Follow a failed order through six service logs (about 40K tokens) by its request id, next to a decoy failure, and write an incident note |
+| `add-field` | Add a validated field to one of 16 entities through the model, validation, serialization, API, docs and tests (about 15K tokens of code) |
 
-Each task lives in `tasks/<id>/`: `task.json` (prompt, allowed files, checks), `repo/` (the starting files), and optionally `gen.ts` (writes large generated files), `hidden/` (tests copied in after the run) and `solution/` (the reference solution for `--self-test`). To add your own task, add a folder in the same shape.
+The first eight are small everyday tasks, where featherweight mostly shows its overhead. The last three need a lot of reading, which is where its context handling should matter.
+
+Each task lives in `tasks/<id>/`: `task.json` (prompt, allowed files, checks), `repo/` (the starting files), and optionally `gen.ts` (writes large generated files), `hidden/` (tests copied in after the run) and `solution/` (the reference solution for `--self-test`; tasks with generated files use `solutionEdits` in `task.json` instead). To add your own task, add a folder in the same shape.
