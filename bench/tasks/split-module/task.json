@@ -1,0 +1,18 @@
+{
+	"prompt": "Move parseCsv and toCsv out of src/utils.ts into a new file, src/csv.ts, and update every import so the project still works. Keep clamp and sum in src/utils.ts. Plan the steps first, then do them, and make sure `npm test` passes.",
+	"allowed": [
+		"src/**",
+		"test/**"
+	],
+	"hidden": [
+		"test/hidden_csv.ts"
+	],
+	"checks": [
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		}
+	]
+}

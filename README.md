@@ -172,6 +172,8 @@ Telemetry is written locally as one JSON line per model call, tool call or sessi
 
 `scripts/eval-reads.mjs` asks questions about facts in three large generated files (early, middle and late in the file), several times each through `pi --mode json`, and reports how often the answer is right, the prompt tokens used, and how often the model searched. Copy it outside the repo, then run it once per branch with a different `--label`; the summary compares every label in the results file.
 
+`bench/run.ts` runs 8 coding tasks on each model in `bench/models.json`, both with plain pi and with featherweight, and reports pass rates, tokens, cache hits and speed (prompt and generation tokens per second, measured the same way for every model). See [bench/README.md](bench/README.md).
+
 ## Development
 
 ```sh

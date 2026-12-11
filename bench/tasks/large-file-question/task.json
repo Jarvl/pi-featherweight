@@ -1,0 +1,11 @@
+{
+	"prompt": "In src/routes.ts, what timeout (timeoutMs) does the route for POST /v2/invoices/:id/void use? Answer with the number.",
+	"allowed": [],
+	"strictScope": true,
+	"checks": [
+		{
+			"answer": "\\b7319\\b"
+		}
+	],
+	"solutionAnswer": "7319"
+}

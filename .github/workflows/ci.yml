@@ -21,3 +21,4 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - run: node bench/run.ts --self-test

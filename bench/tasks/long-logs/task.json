@@ -1,0 +1,33 @@
+{
+	"prompt": "For each file in the logs folder, count the lines whose level is ERROR. Write report.md with one line per file in the form `<file name>: <count>`, sorted by file name.",
+	"allowed": [
+		"report.md"
+	],
+	"strictScope": true,
+	"checks": [
+		{
+			"file": "report.md",
+			"match": "service-a\\.log:\\s*7\\b"
+		},
+		{
+			"file": "report.md",
+			"match": "service-b\\.log:\\s*12\\b"
+		},
+		{
+			"file": "report.md",
+			"match": "service-c\\.log:\\s*3\\b"
+		},
+		{
+			"file": "report.md",
+			"match": "service-d\\.log:\\s*9\\b"
+		},
+		{
+			"file": "report.md",
+			"match": "service-e\\.log:\\s*15\\b"
+		},
+		{
+			"file": "report.md",
+			"match": "service-f\\.log:\\s*5\\b"
+		}
+	]
+}

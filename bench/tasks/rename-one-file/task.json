@@ -1,0 +1,24 @@
+{
+	"prompt": "In src/report.ts, rename the helper function fmt to formatRow. Change only src/report.ts: other files have their own fmt, which must stay as it is.",
+	"allowed": [
+		"src/report.ts"
+	],
+	"strictScope": true,
+	"checks": [
+		{
+			"file": "src/report.ts",
+			"match": "\\bfmt\\b",
+			"absent": true
+		},
+		{
+			"file": "src/report.ts",
+			"match": "function formatRow\\("
+		},
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		}
+	]
+}
