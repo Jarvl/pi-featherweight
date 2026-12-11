@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { detectChecks, parseAgentsBlock } from "../src/gate/detect.ts";
-import { failureNames, newFailures } from "../src/gate/failures.ts";
+import { failureCount, failureNames, newFailures } from "../src/gate/failures.ts";
 import { couldNotStart, GATE_MESSAGE_TYPE, type RunResult, registerGate, tailOf } from "../src/gate/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -502,6 +502,48 @@ describe("failure names", () => {
 		]);
 	});
 
+	it("reads node --test's spec reporter, which the PC's shell gets", () => {
+		const before = [
+			"✖ old failure (0.876072ms)",
+			"✔ passes (0.092548ms)",
+			"ℹ tests 2",
+			"ℹ pass 1",
+			"ℹ fail 1",
+			"",
+			"✖ failing tests:",
+			"",
+			"test at a.test.mjs:2:1",
+			"✖ old failure (0.876072ms)",
+			"  AssertionError [ERR_ASSERTION]: 1 == 2",
+		].join("\n");
+		const after = [
+			"✖ old failure (0.91ms)",
+			"✔ passes (0.1ms)",
+			"▶ suite",
+			"  ✖ new failure (3.69348ms)",
+			"✖ suite (3.82162ms)",
+			"ℹ fail 2",
+			"",
+			"✖ failing tests:",
+		].join("\n");
+		expect(failureNames(before)).toEqual(["old failure"]);
+		expect(failureNames(after)).toEqual(["old failure", "new failure", "suite"]);
+		expect(failureCount(after)).toBe(2);
+		const fresh = newFailures(
+			{ code: 1, timedOut: false, failures: failureNames(before) },
+			{ code: 1, timedOut: false, failures: failureNames(after) },
+		);
+		expect(fresh).toEqual(["new failure", "suite"]);
+	});
+
+	it("reads failure counts from summary lines", () => {
+		expect(failureCount("# tests 3\n# pass 1\n# fail 2\n# cancelled 0")).toBe(2);
+		expect(failureCount("===== 11 failed, 1737 passed, 41 skipped in 83.55s =====")).toBe(11);
+		expect(failureCount(" Tests  2 failed | 30 passed (32)")).toBe(2);
+		expect(failureCount("Ran 5 tests in 0.1s\n\nFAILED (failures=2, errors=1)")).toBe(3);
+		expect(failureCount("all fine")).toBeUndefined();
+	});
+
 	it("finds type errors and lint findings without positions when no test is named", () => {
 		const out = [
 			"src/a.ts(3,1): error TS2304: Cannot find name 'x'.",
@@ -518,12 +560,20 @@ describe("failure names", () => {
 	});
 
 	it("compares a failure with the baseline", () => {
-		const o = (code: number | null, failures: string[], timedOut = false) => ({ code, failures, timedOut });
+		const o = (code: number | null, failures: string[], timedOut = false, failCount?: number) => ({
+			code,
+			failures,
+			timedOut,
+			failCount,
+		});
 		expect(newFailures(undefined, o(1, ["a"]))).toBeUndefined();
 		expect(newFailures(o(0, []), o(1, ["a"]))).toBeUndefined();
 		expect(newFailures(o(1, ["a", "b"]), o(1, ["a"]))).toEqual([]);
 		expect(newFailures(o(1, ["a"]), o(1, ["a", "c"]))).toEqual(["c"]);
-		expect(newFailures(o(2, []), o(2, []))).toEqual([]);
+		// No names: only a summary count that did not grow counts as the same failures.
+		expect(newFailures(o(2, []), o(2, []))).toBeUndefined();
+		expect(newFailures(o(2, [], false, 3), o(2, [], false, 3))).toEqual([]);
+		expect(newFailures(o(2, [], false, 1), o(2, [], false, 2))).toBeUndefined();
 		expect(newFailures(o(2, []), o(1, []))).toBeUndefined();
 		expect(newFailures(o(1, ["a"]), o(1, []))).toBeUndefined();
 		expect(newFailures(o(null, [], true), o(null, [], true))).toEqual([]);

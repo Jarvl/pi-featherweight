@@ -21,7 +21,7 @@ import { latestPlan, type PlanStep } from "../anchor/anchor.ts";
 import type { EventBus } from "../events.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
-import { failureNames, newFailures, type Outcome } from "./failures.ts";
+import { failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
 
 export interface RunResult {
 	/** Exit code; null when the check could not run or was killed. */
@@ -168,6 +168,7 @@ export function registerGate(
 		code: r.code,
 		timedOut: r.timedOut,
 		failures: r.code === 0 ? [] : failureNames(r.output),
+		failCount: r.code === 0 ? 0 : failureCount(r.output),
 	});
 
 	const checksFor = (cwd: string) => {
