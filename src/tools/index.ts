@@ -150,8 +150,24 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 		return undefined;
 	});
 
+	// A tool can turn on other tools itself (pi-web-access's web_enable does). Keep those on as if
+	// tool_search had loaded them, so the next apply() doesn't turn them off again a request later,
+	// which would change the declared tools twice. They still unload when idle.
+	const activeAtStart = new Map<string, Set<string>>();
+	pi.on("tool_execution_start", (event) => {
+		activeAtStart.set(event.toolCallId, new Set(pi.getActiveTools()));
+	});
 	pi.on("tool_execution_end", (event) => {
 		if (loaded.has(event.toolName)) lastUsed.set(event.toolName, turns);
+		const before = activeAtStart.get(event.toolCallId);
+		activeAtStart.delete(event.toolCallId);
+		if (!before || event.isError) return;
+		const want = new Set(desiredActive(pi.getAllTools(), cfg.allow, loaded));
+		const adopted = pi.getActiveTools().filter((name) => !before.has(name) && !want.has(name));
+		for (const name of adopted) {
+			loaded.add(name);
+			lastUsed.set(name, turns);
+		}
 	});
 
 	// A change to the tool set made in turn_end applies to the next request. Unload there, and only

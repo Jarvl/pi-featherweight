@@ -2,9 +2,9 @@
  * Splits a request transcript into context slots and estimates each slot's size.
  *
  * Sizes are counted in characters, then scaled so the slots add up to the
- * provider's reported prompt token count. The system prompt is counted exactly
- * with llama.cpp's /tokenize when it changes; the other slots share the rest
- * in proportion to their characters.
+ * provider's reported prompt token count. The system prompt and the tool
+ * declarations are counted exactly with llama.cpp's /tokenize when they change;
+ * the other slots share the rest in proportion to their characters.
  */
 
 import { isAnchor } from "../anchor/anchor.ts";
@@ -61,47 +61,55 @@ export function measureSlots(messages: readonly unknown[]): SlotSizes {
 	return sizes;
 }
 
-/** The system prompt's text in a transcript, as `measureSlots` counts it. */
-export function systemText(messages: readonly unknown[]): string {
-	let text = "";
+/** Slots that change only when the system prompt or tool set changes, so they can be counted exactly. */
+export type ExactSlot = "system" | "tools";
+
+/** The text of the system prompt and of the declared tools in a transcript, as `measureSlots` counts them. */
+export function fixedTexts(messages: readonly unknown[]): Record<ExactSlot, string> {
+	let system = "";
+	let tools = "";
 	for (const raw of messages) {
 		const msg = (raw ?? {}) as MessageLike;
 		if (msg.role !== "system") continue;
 		const c = msg.content;
-		if (typeof c === "string") text += c;
+		if (typeof c === "string") system += c;
 		else if (Array.isArray(c))
-			for (const p of c) text += typeof p === "string" ? p : ((p as { text?: string })?.text ?? "");
-		for (const section of Object.values(msg.sections ?? {})) if (typeof section === "string") text += section;
+			for (const p of c) system += typeof p === "string" ? p : ((p as { text?: string })?.text ?? "");
+		for (const section of Object.values(msg.sections ?? {}))
+			if (typeof section === "string") system += section;
+		if (msg.toolsAdded?.length) tools += JSON.stringify(msg.toolsAdded);
 	}
-	return text;
+	return { system, tools };
 }
 
 /**
  * Scales character counts to tokens so they sum to `totalTokens`.
  * Without a total, falls back to roughly 4 characters per token.
- * `systemTokens`, an exact count of the system prompt, is used as is, and only the other
- * slots share the rest, so the system slot doesn't move when a tool result with a different
- * characters-per-token ratio changes the total.
+ * Slots in `exact` (token counts of the system prompt and tool declarations) are used as is,
+ * and only the other slots share the rest, so they don't move when a tool result with a
+ * different characters-per-token ratio changes the total.
  */
 export function slotsToTokens(
 	chars: SlotSizes,
 	totalTokens?: number,
-	systemTokens?: number,
+	exact: Partial<Record<ExactSlot, number>> = {},
 ): Required<SlotSizes> {
 	const c = (name: SlotName) => chars[name] ?? 0;
 	const out: Required<SlotSizes> = { system: 0, tools: 0, turns: 0, anchor: 0 };
+	const fixedNames = NAMES.filter((n) => exact[n as ExactSlot] !== undefined);
 	if (!totalTokens || NAMES.reduce((n, name) => n + c(name), 0) === 0) {
-		for (const name of NAMES) out[name] = Math.round(c(name) / 4);
-		if (systemTokens !== undefined) out.system = systemTokens;
+		for (const name of NAMES) out[name] = exact[name as ExactSlot] ?? Math.round(c(name) / 4);
 		return out;
 	}
-	const fixed = systemTokens !== undefined ? Math.min(systemTokens, totalTokens) : undefined;
-	const names = fixed !== undefined ? NAMES.filter((n) => n !== "system") : NAMES;
-	const rest = totalTokens - (fixed ?? 0);
-	if (fixed !== undefined) out.system = fixed;
+	let rest = totalTokens;
+	for (const name of fixedNames) {
+		out[name] = Math.min(exact[name as ExactSlot] ?? 0, rest);
+		rest -= out[name];
+	}
+	const names = NAMES.filter((n) => !fixedNames.includes(n));
 	const sumChars = names.reduce((n, name) => n + c(name), 0);
 	if (sumChars === 0) {
-		out.system += rest;
+		out[fixedNames[0] ?? "turns"] += rest;
 		return out;
 	}
 	let assigned = 0;

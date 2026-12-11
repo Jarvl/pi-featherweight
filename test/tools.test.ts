@@ -211,6 +211,23 @@ describe("allowlist and catalog hooks", () => {
 		expect((await run("delete issue")).details.loaded).not.toContain("mcp__jira__delete_issue");
 	});
 
+	it("keeps tools that a tool call turned on itself, but not ones turned on outside a call", async () => {
+		const { pi } = setup();
+		await pi.emit("session_start", { reason: "startup" });
+		expect(pi.active()).not.toContain("web_fetch");
+		// A package re-enables a tool between runs: the next check turns it off again.
+		pi.api.setActiveTools([...pi.api.getActiveTools(), "todo_write"]);
+		await pi.emit("turn_start", {});
+		expect(pi.active()).not.toContain("todo_write");
+		// A tool call (like pi-web-access's web_enable) turns web_fetch on: it stays on.
+		await pi.emit("tool_execution_start", { toolCallId: "c1", toolName: "web_enable" });
+		pi.api.setActiveTools([...pi.api.getActiveTools(), "web_fetch"]);
+		await pi.emit("tool_execution_end", { toolCallId: "c1", toolName: "web_enable", isError: false });
+		await pi.emit("turn_start", {});
+		await pi.emit("before_agent_start", {});
+		expect(pi.active()).toContain("web_fetch");
+	});
+
 	it("keeps hints of tools outside the allowlist out of the system prompt, and shows them on load", async () => {
 		const { pi, run } = setup();
 		await pi.emit("session_start", { reason: "startup" });
