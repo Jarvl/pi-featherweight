@@ -8,7 +8,7 @@ import {
 	searchable,
 	signature,
 } from "../src/tools/catalog.ts";
-import { registerTools } from "../src/tools/index.ts";
+import { registerTools, toolHints } from "../src/tools/index.ts";
 import { rankTools, tokenize } from "../src/tools/rank.ts";
 import { type FakeTool, fakePi } from "./fake-pi.ts";
 
@@ -233,11 +233,27 @@ describe("allowlist and catalog hooks", () => {
 
 		const text = (await run("fetch a web page")).content[0]?.text ?? "";
 		expect(text).toContain(
-			"Notes for web_fetch:\n- Use web_fetch for URLs the user gives you.\n- Prefer markdown output.",
+			"Notes for web_fetch:\n- Fetch pages\n- Use web_fetch for URLs the user gives you.\n- Prefer markdown output.",
 		);
 		// A loaded tool's hints still stay out of the prompt on later runs.
 		await pi.emit("before_agent_start", { systemPromptOptions: options });
 		expect(options.toolGuidelines.web_fetch).toEqual([]);
+	});
+
+	it("shows a snippet-only tool's snippet on load, unless it repeats the description", () => {
+		const snippets = new Map([
+			["web_search", "web_search: search the web (use for current facts)"],
+			["fetch", "Fetch a page"],
+		]);
+		expect(
+			toolHints(
+				[
+					{ name: "web_search", description: "Search the web" },
+					{ name: "fetch", description: "Fetch a page" },
+				],
+				snippets,
+			),
+		).toBe("Notes for web_search:\n- web_search: search the web (use for current facts)");
 	});
 
 	it("leaves tool hints in the prompt when moveHints is off", async () => {

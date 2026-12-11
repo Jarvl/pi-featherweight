@@ -43,6 +43,8 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 	let turns = 0;
 	/** The turn (as counted in `turns`) each loaded tool was loaded or last called. */
 	const lastUsed = new Map<string, number>();
+	/** Prompt snippets kept out of the system prompt, shown in the tool_search result instead. */
+	const snippets = new Map<string, string>();
 
 	const apply = () => {
 		const want = desiredActive(pi.getAllTools(), cfg.allow, loaded);
@@ -91,7 +93,10 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 				// Their prompt guidelines are kept out of the system prompt, so they come here, once.
 				if (cfg.moveHints) {
 					const all = new Map(pi.getAllTools().map((t) => [t.name, t]));
-					const hints = toolHints(toLoad.map((n) => all.get(n)).filter((t) => t !== undefined));
+					const hints = toolHints(
+						toLoad.map((n) => all.get(n)).filter((t) => t !== undefined),
+						snippets,
+					);
 					if (hints) text += `\n${hints}`;
 				}
 				if (rest.length > 0) {
@@ -127,7 +132,7 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 		// prompt (and llama's cache of it) stays the same all session. An empty snippet and no
 		// guidelines here override pi's own for the whole run, turns included.
 		if (cfg.moveHints && event.systemPromptOptions)
-			stripHints(event.systemPromptOptions, pi.getAllTools(), cfg.allow);
+			stripHints(event.systemPromptOptions, pi.getAllTools(), cfg.allow, snippets);
 		return undefined;
 	});
 	pi.on("turn_start", () => {
@@ -171,23 +176,40 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 	});
 }
 
-/** Clears the prompt snippet and guidelines of every tool outside the allowlist. */
+/**
+ * Clears the prompt snippet and guidelines of every tool outside the allowlist.
+ * The cleared snippets are saved in `snippets`, so tool_search can show them on load.
+ */
 export function stripHints(
 	options: { toolSnippets: Record<string, string>; toolGuidelines: Record<string, string[]> },
 	tools: readonly { name: string }[],
 	allow: readonly string[],
+	snippets?: Map<string, string>,
 ): void {
 	for (const { name } of tools) {
 		if (isAllowed(name, allow)) continue;
+		const snippet = options.toolSnippets[name];
+		if (snippet && snippets) snippets.set(name, snippet);
 		options.toolSnippets[name] = "";
 		options.toolGuidelines[name] = [];
 	}
 }
 
-/** The prompt guidelines of loaded tools, for the tool_search result. */
-export function toolHints(tools: readonly { name: string; promptGuidelines?: readonly string[] }[]): string {
-	const parts = tools
-		.filter((t) => t.promptGuidelines?.length)
-		.map((t) => `Notes for ${t.name}:\n${(t.promptGuidelines ?? []).map((g) => `- ${g.trim()}`).join("\n")}`);
+/**
+ * The prompt snippet and guidelines of loaded tools, for the tool_search result. A snippet
+ * that only repeats the tool's description is left out.
+ */
+export function toolHints(
+	tools: readonly { name: string; description?: string; promptGuidelines?: readonly string[] }[],
+	snippets: ReadonlyMap<string, string> = new Map(),
+): string {
+	const parts: string[] = [];
+	for (const t of tools) {
+		const lines: string[] = [];
+		const snippet = snippets.get(t.name)?.trim();
+		if (snippet && snippet !== t.description?.trim()) lines.push(snippet);
+		for (const g of t.promptGuidelines ?? []) if (g.trim()) lines.push(g.trim());
+		if (lines.length) parts.push(`Notes for ${t.name}:\n${lines.map((l) => `- ${l}`).join("\n")}`);
+	}
 	return parts.join("\n");
 }

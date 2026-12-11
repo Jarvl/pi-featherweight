@@ -85,6 +85,16 @@ describe("slots", () => {
 		expect(tokens.system).toBeGreaterThan(tokens.turns);
 	});
 
+	it("keeps an exact system count and splits the rest by characters", () => {
+		// The same system prompt with token-dense turns: the system slot must not move.
+		const a = slotsToTokens({ system: 3000, tools: 0, turns: 1000 }, 1000, 700);
+		const b = slotsToTokens({ system: 3000, tools: 0, turns: 1000 }, 1600, 700);
+		expect(a).toEqual({ system: 700, tools: 0, turns: 300, anchor: 0 });
+		expect(b.system).toBe(700);
+		expect(b.turns).toBe(900);
+		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 }, undefined, 90).system).toBe(90);
+	});
+
 	it("estimates at 4 characters per token without a total", () => {
 		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 })).toEqual({
 			system: 100,
