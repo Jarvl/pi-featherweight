@@ -130,7 +130,30 @@ export function notFoundHint(fileText: string, oldText: string, maxLines = 30): 
 		return `Lines ${from}-${to}, exactly as they are in the file:\n\`\`\`\n${file.slice(from - 1, to).join("\n")}\n\`\`\``;
 	});
 	const more = hits.length > 2 ? `\n(${hits.length - 2} more places start with the same line.)` : "";
-	return `Your oldText's first line is in the file, but the text around it differs. Copy oldText from here, keeping the indentation exactly:\n${shown.join("\n")}${more}`;
+	const diff = firstDifference(file, hits[0] as number, oldText);
+	return `${diff ?? "Your oldText's first line is in the file, but the text after it differs."} Copy oldText from here, keeping the indentation exactly:\n${shown.join("\n")}${more}`;
+}
+
+/**
+ * The first line where the old text differs from the file, lined up from `start` (1-based) by
+ * trimmed content, with both versions and the first differing character.
+ */
+export function firstDifference(file: readonly string[], start: number, oldText: string): string | undefined {
+	const old = lines(oldText);
+	const first = old.findIndex((l) => l.trim() !== "");
+	if (first < 0) return undefined;
+	let f = start - 1;
+	for (let j = first; j < old.length; j++, f++) {
+		const want = (old[j] ?? "").trim();
+		const have = (file[f] ?? "").trim();
+		if (want === have) continue;
+		if (f >= file.length) return `Your oldText runs past the end of the file at its line ${j + 1}.`;
+		let c = 0;
+		while (c < want.length && want[c] === have[c]) c++;
+		const at = (t: string) => (t.length > 160 ? `${t.slice(Math.max(0, c - 60), c + 60)}` : t);
+		return `Your oldText differs from the file at line ${f + 1}, from character ${c + 1} of the trimmed line:\nfile:    ${at(have)}\noldText: ${at(want)}`;
+	}
+	return undefined;
 }
 
 const indentOf = (l: string) => /^[ \t]*/.exec(l)?.[0] ?? "";

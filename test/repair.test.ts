@@ -66,6 +66,19 @@ describe("edit not found", () => {
 			"Lines 1-5, exactly as they are in the file:\n```\none\n  const x = 1;\n  const y = 2;\nfour\n\n```",
 		);
 		expect(notFoundHint(file, "missing line")).toContain("is not in the file either");
+		expect(
+			hint.startsWith(
+				"Your oldText differs from the file at line 3, from character 11 of the trimmed line:\nfile:    const y = 2;\noldText: const y = 3;",
+			),
+		).toBe(true);
+	});
+
+	it("names a one-character slip the model keeps repeating", () => {
+		const file = 'const a = 1;\nconst MARK = { done: "[x]", doing: "[>]", todo: "[ ]" };\n';
+		const hint = notFoundHint(file, 'const a = 1;\nconst MARK = { done: "[x]", doing: "[>", todo: "[ ]" };');
+		expect(hint).toContain(
+			'differs from the file at line 2, from character 39 of the trimmed line:\nfile:    const MARK = { done: "[x]", doing: "[>]", todo: "[ ]" };\noldText: const MARK = { done: "[x]", doing: "[>", todo: "[ ]" };',
+		);
 	});
 });
 
