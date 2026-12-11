@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+	envNamesIn,
+	eventsToKeep,
 	imageFor,
 	instanceFromTask,
+	lastStop,
 	parseFlatYaml,
 	patchStats,
 	predictionName,
 	readInstanceReport,
+	rewriteLocalHosts,
 	type SweResult,
 	swePrompt,
 	sweSummary,
@@ -176,5 +180,67 @@ describe("SWE-bench runs", () => {
 		expect(s).toContain("1 of 4 runs ended with no change");
 		expect(s).toContain("1 runs hit the time limit");
 		expect(s).not.toContain("| m | stock | t1 |");
+	});
+});
+
+describe("SWE-bench setup and debugging", () => {
+	it("finds the key variables models.json reads, in both forms", () => {
+		const text = JSON.stringify({
+			providers: {
+				a: { apiKey: "$LLAMA_API_KEY" },
+				b: { apiKey: "${STUDIO_API_KEY}", headers: { "X-Org": "org-${ORG_ID}" } },
+				c: { apiKey: "local" },
+			},
+		});
+		expect(envNamesIn(text)).toEqual(["LLAMA_API_KEY", "STUDIO_API_KEY", "ORG_ID"]);
+	});
+
+	it("points this machine's URLs at the Docker host, and leaves others alone", () => {
+		const r = rewriteLocalHosts(
+			JSON.stringify({
+				a: "http://127.0.0.1:9931/v1",
+				b: "http://localhost/v1",
+				c: "http://100.64.1.2:8080/v1",
+				d: "http://localhost.example.com/v1",
+				e: "https://0.0.0.0:443",
+			}),
+		);
+		expect(JSON.parse(r.text)).toEqual({
+			a: "http://host.docker.internal:9931/v1",
+			b: "http://host.docker.internal/v1",
+			c: "http://100.64.1.2:8080/v1",
+			d: "http://localhost.example.com/v1",
+			e: "https://host.docker.internal:443",
+		});
+		expect(r.changed).toEqual(["127.0.0.1", "localhost", "0.0.0.0"]);
+	});
+
+	it("keeps a run's events without the repeated streaming updates, and reads how it ended", () => {
+		const ev = (type: string, extra: Record<string, unknown> = {}) => ({ t: 1, event: { type, ...extra } });
+		const events = [
+			ev("agent_start"),
+			ev("message_start"),
+			ev("message_update"),
+			ev("message_update"),
+			ev("message_end", { message: { role: "assistant", stopReason: "toolUse" } }),
+			ev("message_start"),
+			ev("message_update"),
+			ev("message_end", {
+				message: { role: "assistant", stopReason: "error", errorMessage: "fetch failed" },
+			}),
+			ev("message_end", { message: { role: "toolResult" } }),
+		];
+		expect(eventsToKeep(events).map((e) => e.event.type)).toEqual([
+			"agent_start",
+			"message_start",
+			"message_update",
+			"message_end",
+			"message_start",
+			"message_update",
+			"message_end",
+			"message_end",
+		]);
+		expect(lastStop(events)).toEqual({ stopReason: "error", error: "fetch failed" });
+		expect(lastStop([])).toEqual({});
 	});
 });

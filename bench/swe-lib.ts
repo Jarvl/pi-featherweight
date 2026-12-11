@@ -4,7 +4,7 @@
  * summary. `swe.ts` does the Docker, process and file work.
  */
 
-import { type RunResult, summarize } from "./lib.ts";
+import { type RunResult, summarize, type TimedEvent } from "./lib.ts";
 
 /** One instance, in the fields swebench 5's grader reads, plus the problem statement. */
 export interface SweInstance {
@@ -162,6 +162,9 @@ export interface SweResult extends RunResult {
 	patchRemoved: number;
 	/** Test files the patch touched (the grader overwrites the ones its tests use). */
 	testFiles: string[];
+	/** How the model's last message ended ("stop", "length", "error", ...), and any error. */
+	stopReason?: string;
+	error?: string;
 }
 
 /** Reads the grader's per-instance report.json: whether the instance was resolved. */
@@ -222,4 +225,65 @@ export function sweSummary(results: readonly SweResult[]): string {
 	const tests = results.filter((r) => r.testFiles.length > 0).length;
 	if (tests > 0) notes.push(`${tests} runs also changed test files.`);
 	return [...lines, ...notes].join("\n");
+}
+
+/**
+ * Environment variable names that pi's models.json reads keys or headers from: a whole value
+ * `"$NAME"`, or `${NAME}` anywhere in a value.
+ */
+export function envNamesIn(text: string): string[] {
+	const names = new Set<string>();
+	for (const m of text.matchAll(/"\$([A-Za-z_][A-Za-z0-9_]*)"|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g))
+		names.add((m[1] ?? m[2]) as string);
+	return [...names];
+}
+
+/**
+ * Points URLs at this machine (127.0.0.1, localhost, 0.0.0.0) at the Docker host instead, since
+ * inside a container they would mean the container itself. Returns the text and what changed.
+ */
+export function rewriteLocalHosts(
+	text: string,
+	host = "host.docker.internal",
+): { text: string; changed: string[] } {
+	const changed = new Set<string>();
+	const out = text.replace(
+		/(https?:\/\/)(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?=[:/"'\s]|$)/g,
+		(_m, scheme: string, h: string) => {
+			changed.add(h);
+			return `${scheme}${host}`;
+		},
+	);
+	return { text: out, changed: [...changed] };
+}
+
+/**
+ * The events worth keeping from a run, to debug it later: everything except the streaming
+ * `message_update` events (each repeats the whole message so far), of which only the first of
+ * each message is kept.
+ */
+export function eventsToKeep(events: readonly TimedEvent[]): TimedEvent[] {
+	const out: TimedEvent[] = [];
+	let seenUpdate = false;
+	for (const e of events) {
+		const type = e.event.type;
+		if (type === "message_start") seenUpdate = false;
+		if (type === "message_update") {
+			if (seenUpdate) continue;
+			seenUpdate = true;
+		}
+		out.push(e);
+	}
+	return out;
+}
+
+/** How the last assistant message ended: its stop reason and error, if any. */
+export function lastStop(events: readonly TimedEvent[]): { stopReason?: string; error?: string } {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const e = (events[i] as TimedEvent).event;
+		const m = e.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+		if (e.type === "message_end" && m?.role === "assistant")
+			return { stopReason: m.stopReason, error: m.errorMessage?.slice(0, 300) };
+	}
+	return {};
 }

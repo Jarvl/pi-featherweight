@@ -41,10 +41,14 @@ import {
 	windowFromModelList,
 } from "./lib.ts";
 import {
+	envNamesIn,
+	eventsToKeep,
 	instanceFromTask,
+	lastStop,
 	patchStats,
 	predictionName,
 	readInstanceReport,
+	rewriteLocalHosts,
 	type SweInstance,
 	type SweResult,
 	swePrompt,
@@ -218,11 +222,6 @@ function fetchTasks() {
 
 // ---------- setup ----------
 
-/** Environment variable names that models.json reads keys or headers from (`$NAME`). */
-function envNamesIn(text: string): string[] {
-	return [...new Set([...text.matchAll(/"\$([A-Z_][A-Z0-9_]*)"/g)].map((m) => m[1] as string))];
-}
-
 function setup() {
 	const piVersion = opt("pi-version", "1.9.1") as string;
 	const agentDir = resolve(opt("agent-dir", join(homedir(), ".pi", "agent")) as string);
@@ -283,8 +282,13 @@ function setup() {
 	mkdirSync(join(home, "agent"), { recursive: true });
 	const envNames = new Set(["LLAMA_API_KEY"]);
 	if (existsSync(join(agentDir, "models.json"))) {
-		const text = readFileSync(join(agentDir, "models.json"), "utf8");
-		for (const n of envNamesIn(text)) envNames.add(n);
+		const raw = readFileSync(join(agentDir, "models.json"), "utf8");
+		for (const n of envNamesIn(raw)) envNames.add(n);
+		const { text, changed } = rewriteLocalHosts(raw);
+		if (changed.length)
+			console.log(
+				`models.json: URLs on ${changed.join(", ")} now point at host.docker.internal inside the containers.`,
+			);
 		const models = JSON.parse(text) as { providers?: Record<string, { apiKey?: string }> };
 		for (const [name, p] of Object.entries(models.providers ?? {}))
 			if (p.apiKey && !p.apiKey.startsWith("$") && p.apiKey !== "local")
@@ -293,6 +297,12 @@ function setup() {
 				);
 		writeFileSync(join(home, "agent", "models.json"), text);
 	}
+	// pi's cache of the models each provider offers. Without it pi starts with no models.
+	if (existsSync(join(agentDir, "models-store.json")))
+		writeFileSync(
+			join(home, "agent", "models-store.json"),
+			rewriteLocalHosts(readFileSync(join(agentDir, "models-store.json"), "utf8")).text,
+		);
 	if (existsSync(join(agentDir, "settings.json"))) {
 		const settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")) as Record<
 			string,
@@ -612,6 +622,23 @@ async function runAll() {
 			const metrics = parseStream(ran.events);
 			const stats = patchStats(patch);
 			const name = predictionName(r.model, r.setup, r.run);
+			// Keep the run's events, pi's stderr and featherweight's telemetry, to debug it later.
+			const streamDir = join(outDir, "streams", name, r.task);
+			mkdirSync(streamDir, { recursive: true });
+			writeFileSync(
+				join(streamDir, "events.jsonl"),
+				`${eventsToKeep(ran.events)
+					.map((e) => JSON.stringify(e))
+					.join("\n")}\n`,
+			);
+			writeFileSync(join(streamDir, "stderr.txt"), ran.stderr);
+			writeFileSync(join(streamDir, "patch.diff"), patch);
+			if (r.setup === "featherweight")
+				await run("docker", [
+					"cp",
+					`${container}:/root/.pi/featherweight/.`,
+					join(streamDir, "featherweight"),
+				]);
 			appendFileSync(
 				join(predsDir, `${name}.jsonl`),
 				`${JSON.stringify({ instance_id: r.task, model_name_or_path: name, model_patch: patch })}\n`,
@@ -637,11 +664,16 @@ async function runAll() {
 				patchAdded: stats.added,
 				patchRemoved: stats.removed,
 				testFiles: touchesTests(patch),
+				...lastStop(ran.events),
 			};
 			appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
 			console.log(
 				`[${++n}/${todo.length}] ${r.model} ${r.setup} ${r.task} #${r.run}: ${result.reason ?? "done"}, ${result.wallSec}s, ${result.calls} calls, ${result.promptTotal} prompt tokens, peak ${result.promptPeak}, ${result.ppTps ?? "-"} pp / ${result.tgTps ?? "-"} gen tok/s, patch ${stats.files} files +${stats.added}/-${stats.removed}`,
 			);
+			if (stats.files === 0)
+				console.log(
+					`  no changes; last reply ended with "${result.stopReason ?? "?"}"${result.error ? `: ${result.error}` : ""}. Events: ${streamDir}`,
+				);
 			if (result.reason?.startsWith("pi exited") && ran.stderr.trim())
 				console.log(`  pi stderr: ${ran.stderr.trim().split("\n").slice(-3).join(" | ")}`);
 		} finally {
