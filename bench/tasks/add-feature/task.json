@@ -1,0 +1,22 @@
+{
+	"prompt": "Add a function `truncate(text: string, max: number): string` to src/strings.ts. If the text is longer than `max` characters, cut it and end it with \"...\" so the result is exactly `max` characters long. Otherwise return it unchanged. Add tests for it to test/strings.ts, and make sure `npm test` passes.",
+	"allowed": [
+		"src/strings.ts",
+		"test/strings.ts"
+	],
+	"hidden": [
+		"test/hidden_truncate.ts"
+	],
+	"checks": [
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		},
+		{
+			"file": "test/strings.ts",
+			"match": "truncate\\("
+		}
+	]
+}

@@ -1,0 +1,15 @@
+{
+	"prompt": "The tests fail. Fix the bug in src/dates.ts so that `npm test` passes. Don't change the tests.",
+	"allowed": [
+		"src/dates.ts"
+	],
+	"strictScope": true,
+	"checks": [
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		}
+	]
+}

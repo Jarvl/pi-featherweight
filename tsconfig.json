@@ -10,5 +10,5 @@
 		"verbatimModuleSyntax": true,
 		"types": ["node"]
 	},
-	"include": ["src", "test"]
+	"include": ["src", "test", "bench/*.ts", "bench/tasks/*/gen.ts"]
 }

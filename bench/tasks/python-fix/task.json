@@ -1,0 +1,17 @@
+{
+	"prompt": "`python -m unittest` fails. Fix the bug in inventory.py. Don't change the tests.",
+	"allowed": [
+		"inventory.py"
+	],
+	"strictScope": true,
+	"checks": [
+		{
+			"cmd": "python",
+			"args": [
+				"-m",
+				"unittest",
+				"-q"
+			]
+		}
+	]
+}

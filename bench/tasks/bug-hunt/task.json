@@ -1,0 +1,25 @@
+{
+	"prompt": "`npm test` fails: one of the checkout totals is wrong. Find the cause and fix it in the source code. Don't change the tests.",
+	"allowed": [
+		"src/**"
+	],
+	"strictScope": true,
+	"hidden": [
+		"test/hidden_bulk.ts"
+	],
+	"checks": [
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		}
+	],
+	"solutionEdits": [
+		{
+			"file": "src/pricing/discounts.ts",
+			"find": "if (line.qty > 10)",
+			"replace": "if (line.qty >= 10)"
+		}
+	]
+}

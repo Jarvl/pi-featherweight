@@ -1,0 +1,11 @@
+{
+	"prompt": "A customer says their order ORD-58213 failed. Use the logs in the logs folder to find out why. Write incident.md with four lines: `request: <request id>`, `first failure: <service that failed first>`, `code: <that service's error code>`, and `total ms: <time from the gateway receiving the request to its response>`.",
+	"allowed": ["incident.md"],
+	"strictScope": true,
+	"checks": [
+		{ "file": "incident.md", "match": "request:\\s*`?r-7f3a2\\b" },
+		{ "file": "incident.md", "match": "first failure:\\s*`?inventory\\b", "flags": "i" },
+		{ "file": "incident.md", "match": "code:\\s*`?INV-409\\b" },
+		{ "file": "incident.md", "match": "total ms:\\s*`?1,?847\\b" }
+	]
+}

@@ -1,0 +1,5 @@
+[
+	{ "name": "qwen3.5-9b", "model": "llama.cpp/qwen3.5-9b" },
+	{ "name": "qwen4", "model": "studio/qwen4", "remote": true },
+	{ "name": "ornith-1.5-35b-a3b", "model": "llama.cpp/ornith-1.5-35b-a3b" }
+]

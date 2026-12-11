@@ -1,0 +1,26 @@
+{
+	"prompt": "Rename the function getUserName to getDisplayName everywhere in this project, tests included. `npm test` must still pass.",
+	"allowed": [
+		"src/**",
+		"test/**"
+	],
+	"hidden": [
+		"test/hidden_rename.ts"
+	],
+	"checks": [
+		{
+			"noneIn": "src",
+			"match": "getUserName"
+		},
+		{
+			"noneIn": "test",
+			"match": "getUserName"
+		},
+		{
+			"cmd": "node",
+			"args": [
+				"--test"
+			]
+		}
+	]
+}
