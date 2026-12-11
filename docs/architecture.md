@@ -166,7 +166,7 @@ The active set is enforced at `session_start` and re-applied in `before_agent_st
 
 Two protections apply to community packages:
 
-- **Prompt additions are stripped.** `promptSnippet` and `promptGuidelines` from tools not on the allowlist are left out, because they rebuild the system prompt and break the cache.
+- **Prompt additions move to the search result.** `promptSnippet` and `promptGuidelines` from tools not on the allowlist are kept out of the system prompt, even after the tool is loaded, so the prompt text stays fixed for the session. (The cache gain depends on the chat template: Qwen3.5 renders the tool list before the system prompt, so a load breaks the cache at the new tool either way.) The snippet repeats the description, so it is dropped; the guidelines are shown in the `tool_search` result that loads the tool (`tools.moveHints`, built).
 - **Hooks are checked at install.** The harness lists which hooks a new package registers. A package that rewrites prompts, messages or compaction is flagged before it runs, and a budget alarm catches any growth in the fixed prefix.
 
 ### Tool lifecycle

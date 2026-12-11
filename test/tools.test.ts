@@ -32,6 +32,7 @@ const COMMUNITY: FakeTool[] = [
 		name: "web_fetch",
 		description: "Fetch a web page and return it as markdown",
 		parameters: obj({ url: "Page URL" }, ["url"]),
+		promptGuidelines: ["Use web_fetch for URLs the user gives you.", "Prefer markdown output."],
 		sourceInfo: { source: "npm:pi-web" },
 	},
 	{
@@ -208,6 +209,44 @@ describe("allowlist and catalog hooks", () => {
 		await pi.emit("session_start", { reason: "startup" });
 		expect((await run("fetch a web page")).details.loaded[0]).toBe("web_fetch");
 		expect((await run("delete issue")).details.loaded).not.toContain("mcp__jira__delete_issue");
+	});
+
+	it("keeps hints of tools outside the allowlist out of the system prompt, and shows them on load", async () => {
+		const { pi, run } = setup();
+		await pi.emit("session_start", { reason: "startup" });
+		const options = {
+			toolSnippets: { read: "Read file contents", web_fetch: "Fetch pages" } as Record<string, string>,
+			toolGuidelines: { read: ["Use read"], web_fetch: ["Use web_fetch for URLs"] } as Record<
+				string,
+				string[]
+			>,
+		};
+		await pi.emit("before_agent_start", { systemPromptOptions: options });
+		expect(options.toolSnippets).toMatchObject({ read: "Read file contents", web_fetch: "", todo_write: "" });
+		expect(options.toolGuidelines).toMatchObject({
+			read: ["Use read"],
+			web_fetch: [],
+			mcp__jira__create_issue: [],
+		});
+		// Allowlisted tools keep theirs, including tool_search's own snippet.
+		expect(options.toolSnippets.tool_search).toBeUndefined();
+
+		const text = (await run("fetch a web page")).content[0]?.text ?? "";
+		expect(text).toContain(
+			"Notes for web_fetch:\n- Use web_fetch for URLs the user gives you.\n- Prefer markdown output.",
+		);
+		// A loaded tool's hints still stay out of the prompt on later runs.
+		await pi.emit("before_agent_start", { systemPromptOptions: options });
+		expect(options.toolGuidelines.web_fetch).toEqual([]);
+	});
+
+	it("leaves tool hints in the prompt when moveHints is off", async () => {
+		const { pi, run } = setup({ moveHints: false });
+		await pi.emit("session_start", { reason: "startup" });
+		const options = { toolSnippets: { web_fetch: "Fetch pages" }, toolGuidelines: {} };
+		await pi.emit("before_agent_start", { systemPromptOptions: options });
+		expect(options.toolSnippets.web_fetch).toBe("Fetch pages");
+		expect((await run("fetch a web page")).content[0]?.text).not.toContain("Notes for");
 	});
 
 	it("reports no matches plainly", async () => {

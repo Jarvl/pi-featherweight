@@ -19,6 +19,7 @@ import {
 	CATALOG_TOOL_NAME,
 	desiredActive,
 	firstLine,
+	isAllowed,
 	searchable,
 	searchDocument,
 	signature,
@@ -87,6 +88,12 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 				text = "No matching tools found.";
 			} else {
 				text = `Loaded ${toLoad.length} tool${toLoad.length === 1 ? "" : "s"}, usable from your next message:\n${toLoad.map(line).join("\n")}`;
+				// Their prompt guidelines are kept out of the system prompt, so they come here, once.
+				if (cfg.moveHints) {
+					const all = new Map(pi.getAllTools().map((t) => [t.name, t]));
+					const hints = toolHints(toLoad.map((n) => all.get(n)).filter((t) => t !== undefined));
+					if (hints) text += `\n${hints}`;
+				}
 				if (rest.length > 0) {
 					text += `\nOther matches, not loaded (search the exact name to load one):\n${rest.map(line).join("\n")}`;
 				}
@@ -114,8 +121,13 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 
 	// Packages and MCP servers can register or re-enable tools after startup, so check again
 	// before each run and each turn. This changes the declared set only when something drifted.
-	pi.on("before_agent_start", () => {
+	pi.on("before_agent_start", (event) => {
 		apply();
+		// Tools outside the allowlist add nothing to the system prompt, even once loaded, so the
+		// prompt (and llama's cache of it) stays the same all session. An empty snippet and no
+		// guidelines here override pi's own for the whole run, turns included.
+		if (cfg.moveHints && event.systemPromptOptions)
+			stripHints(event.systemPromptOptions, pi.getAllTools(), cfg.allow);
 		return undefined;
 	});
 	pi.on("turn_start", () => {
@@ -157,4 +169,25 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 		bus?.emit("unload", { tools: idle, idleTurns: cfg.idleTurns });
 		return undefined;
 	});
+}
+
+/** Clears the prompt snippet and guidelines of every tool outside the allowlist. */
+export function stripHints(
+	options: { toolSnippets: Record<string, string>; toolGuidelines: Record<string, string[]> },
+	tools: readonly { name: string }[],
+	allow: readonly string[],
+): void {
+	for (const { name } of tools) {
+		if (isAllowed(name, allow)) continue;
+		options.toolSnippets[name] = "";
+		options.toolGuidelines[name] = [];
+	}
+}
+
+/** The prompt guidelines of loaded tools, for the tool_search result. */
+export function toolHints(tools: readonly { name: string; promptGuidelines?: readonly string[] }[]): string {
+	const parts = tools
+		.filter((t) => t.promptGuidelines?.length)
+		.map((t) => `Notes for ${t.name}:\n${(t.promptGuidelines ?? []).map((g) => `- ${g.trim()}`).join("\n")}`);
+	return parts.join("\n");
 }

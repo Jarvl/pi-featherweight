@@ -10,6 +10,7 @@ export interface FakeTool {
 	sourceInfo?: { source: string };
 	namespace?: { name: string; description?: string };
 	defaultActive?: boolean;
+	promptGuidelines?: string[];
 	execute?: (id: string, params: unknown) => Promise<unknown>;
 }
 
