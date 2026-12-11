@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { editsOf, findDuplicate, notFoundHint } from "../src/repair/edits.ts";
+import { editsOf, findDuplicate, notFoundHint, repairIndentation } from "../src/repair/edits.ts";
 import { closestTool, exampleFor, schemaHint, unknownToolHint } from "../src/repair/hints.ts";
 import { registerLoopGuard, registerRepair, stableKey } from "../src/repair/index.ts";
 import { checkSyntax } from "../src/repair/syntax.ts";
@@ -59,12 +59,50 @@ describe("duplicate check", () => {
 });
 
 describe("edit not found", () => {
-	it("shows the real lines where the old text's first line is", () => {
+	it("shows the real lines where the old text's first line is, without line numbers", () => {
 		const file = "one\n  const x = 1;\n  const y = 2;\nfour\n";
 		const hint = notFoundHint(file, "const x = 1;\nconst y = 3;");
-		expect(hint).toContain("Lines 1-5:");
-		expect(hint).toContain("2    const x = 1;");
+		expect(hint).toContain(
+			"Lines 1-5, exactly as they are in the file:\n```\none\n  const x = 1;\n  const y = 2;\nfour\n\n```",
+		);
 		expect(notFoundHint(file, "missing line")).toContain("is not in the file either");
+	});
+});
+
+describe("indentation repair", () => {
+	const file =
+		"export function clip(text: string): string {\n\tif (text.length > 10) {\n\t\treturn text.slice(0, 10);\n\t}\n\treturn text;\n}\n";
+
+	it("matches old text written with spaces to the file's tabs, and re-indents the new text", () => {
+		const r = repairIndentation(file, {
+			oldText: "    if (text.length > 10) {\n        return text.slice(0, 10);\n    }\n",
+			newText: "    if (text.length > 20) {\n        return text.slice(0, 20);\n    }\n",
+		});
+		expect(r).toEqual({
+			oldText: "\tif (text.length > 10) {\n\t\treturn text.slice(0, 10);\n\t}",
+			newText: "\tif (text.length > 20) {\n\t\treturn text.slice(0, 20);\n\t}",
+			from: 2,
+			to: 4,
+		});
+		const applied = file.replace(r?.oldText ?? "", r?.newText ?? "");
+		expect(applied).toContain(
+			"\tif (text.length > 20) {\n\t\treturn text.slice(0, 20);\n\t}\n\treturn text;",
+		);
+	});
+
+	it("converts indentation the old text never used by units", () => {
+		const r = repairIndentation(file, {
+			oldText: "    return text;\n}",
+			newText: '    if (!text) {\n        return "";\n    }\n    return text;\n}',
+		});
+		expect(r?.newText).toBe('\tif (!text) {\n\t\treturn "";\n\t}\n\treturn text;\n}');
+	});
+
+	it("leaves exact matches, missing text and ambiguous matches alone", () => {
+		expect(repairIndentation(file, { oldText: "\treturn text;", newText: "x" })).toBeUndefined();
+		expect(repairIndentation(file, { oldText: "  return nothing;", newText: "x" })).toBeUndefined();
+		const twice = "a() {\n\tfoo(bar);\n}\nb() {\n\tfoo(bar);\n}\n";
+		expect(repairIndentation(twice, { oldText: "  foo(bar);", newText: "x" })).toBeUndefined();
 	});
 });
 
@@ -86,6 +124,8 @@ describe("syntax checks", () => {
 			expect(await checkSyntax("a.py", "x = 1\ndef f(:\n", cwd)).toMatchObject({ ok: false, line: 2 });
 		}
 		expect(await checkSyntax("a.rs", "fn main( {", cwd)).toBeUndefined();
+		// A folder without typescript falls back to the copy installed with the extension.
+		expect(await checkSyntax("a.ts", "function f() {\n", tmpdir())).toMatchObject({ ok: false });
 	});
 });
 
@@ -229,6 +269,23 @@ describe("repair hooks", () => {
 		expect(events.map((e) => e.kind)).toEqual(["duplicate"]);
 	});
 
+	it("fixes an edit's indentation in place before it runs", async () => {
+		const { pi, events } = setup();
+		const file = join(dir, "a.ts");
+		writeFileSync(file, "function f() {\n\treturn 1;\n}\n");
+		const input = { path: "a.ts", edits: [{ oldText: "  return 1;", newText: "  return 2;" }] };
+		await pi.emit("tool_call", { toolName: "edit", toolCallId: "t9", input }, { cwd: dir });
+		expect(input.edits[0]).toEqual({ oldText: "\treturn 1;", newText: "\treturn 2;" });
+		writeFileSync(file, "function f() {\n\treturn 2;\n}\n");
+		const [h] = pi.handlers.get("tool_result") ?? [];
+		const r = (await h?.(
+			{ toolName: "edit", toolCallId: "t9", input, content: [{ type: "text", text: "ok" }], isError: false },
+			{ cwd: dir },
+		)) as { content: { text: string }[] };
+		expect(r.content.at(-1)?.text).toContain("was matched to lines 2-2 and your newText was re-indented");
+		expect(events.map((e) => e.kind)).toEqual(["indent_fixed"]);
+	});
+
 	it("adds the real lines when an edit's text is not found", async () => {
 		const { tool } = setup();
 		writeFileSync(join(dir, "a.txt"), "alpha\n  beta gamma\ndelta\n");
@@ -239,7 +296,7 @@ describe("repair hooks", () => {
 			"Could not find the exact text in a.txt. The old text must match exactly including all whitespace and newlines.",
 			true,
 		);
-		expect(r?.content.at(-1)?.text).toContain("2    beta gamma");
+		expect(r?.content.at(-1)?.text).toContain("\n  beta gamma\n");
 	});
 
 	it("adds hints to unknown-tool and validation errors", async () => {

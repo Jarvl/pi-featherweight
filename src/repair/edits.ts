@@ -101,17 +101,6 @@ function trimBlank(d: Duplicate): Duplicate {
 	return { ...d, block, inEdit, neighbour };
 }
 
-/** Numbered lines `from`..`to` (1-based, inclusive) of a file. */
-export function numbered(fileText: string, from: number, to: number): string {
-	const all = lines(fileText);
-	const a = Math.max(1, from);
-	const b = Math.min(all.length, to);
-	const width = String(b).length;
-	const out: string[] = [];
-	for (let n = a; n <= b; n++) out.push(`${String(n).padStart(width)}  ${all[n - 1]}`);
-	return out.join("\n");
-}
-
 export function duplicateWarning(path: string, d: Duplicate): string {
 	const where = d.side === "after" ? "last" : "first";
 	const next = d.side === "after" ? "right after it" : "right before it";
@@ -119,8 +108,8 @@ export function duplicateWarning(path: string, d: Duplicate): string {
 }
 
 /**
- * When an edit's old text is not in the file: the file's real lines where the old text's first
- * line appears, so the model can copy them exactly.
+ * When an edit's old text is not in the file: the file's real text where the old text's first
+ * line appears, without line numbers, so the model can copy it exactly.
  */
 export function notFoundHint(fileText: string, oldText: string, maxLines = 30): string {
 	const want = lines(oldText)
@@ -135,12 +124,85 @@ export function notFoundHint(fileText: string, oldText: string, maxLines = 30): 
 	if (hits.length === 0)
 		return `The first line of your oldText (\`${want.slice(0, 120)}\`) is not in the file either. Use grep or read to find the current text before editing again.`;
 	const span = Math.min(maxLines, lines(oldText).length + 2);
-	const shown = hits
-		.slice(0, 2)
-		.map(
-			(h) =>
-				`Lines ${Math.max(1, h - 1)}-${h - 1 + span}:\n\`\`\`\n${numbered(fileText, h - 1, h - 1 + span)}\n\`\`\``,
-		);
+	const shown = hits.slice(0, 2).map((h) => {
+		const from = Math.max(1, h - 1);
+		const to = Math.min(file.length, h - 1 + span);
+		return `Lines ${from}-${to}, exactly as they are in the file:\n\`\`\`\n${file.slice(from - 1, to).join("\n")}\n\`\`\``;
+	});
 	const more = hits.length > 2 ? `\n(${hits.length - 2} more places start with the same line.)` : "";
-	return `Your oldText's first line appears in the file here. Copy the text exactly from these lines (without the line numbers):\n${shown.join("\n")}${more}`;
+	return `Your oldText's first line is in the file, but the text around it differs. Copy oldText from here, keeping the indentation exactly:\n${shown.join("\n")}${more}`;
+}
+
+const indentOf = (l: string) => /^[ \t]*/.exec(l)?.[0] ?? "";
+
+/**
+ * Repairs an edit whose old text differs from the file only in indentation or trailing spaces,
+ * which small models often get wrong (spaces for tabs, a level too deep). The old text is replaced
+ * by the file's own lines when they match uniquely line by line with whitespace trimmed, and the
+ * new text is re-indented the same way. Returns undefined when there is no unique match.
+ */
+export function repairIndentation(
+	fileText: string,
+	edit: EditPair,
+): (EditPair & { from: number; to: number }) | undefined {
+	if (fileText.includes(edit.oldText)) return undefined;
+	let old = lines(edit.oldText);
+	let lead = 0;
+	let trail = 0;
+	while (old.length && (old[0] ?? "").trim() === "") {
+		old = old.slice(1);
+		lead++;
+	}
+	while (old.length && (old.at(-1) ?? "").trim() === "") {
+		old = old.slice(0, -1);
+		trail++;
+	}
+	if (old.length === 0 || old.join("").trim().length < 8) return undefined;
+	const file = lines(fileText);
+	const want = old.map((l) => l.trim());
+	const starts: number[] = [];
+	for (let i = 0; i + want.length <= file.length; i++) {
+		let ok = true;
+		for (let j = 0; j < want.length && ok; j++) ok = (file[i + j] ?? "").trim() === want[j];
+		if (ok) starts.push(i);
+		if (starts.length > 1) return undefined;
+	}
+	const at = starts[0];
+	if (at === undefined) return undefined;
+	const matched = file.slice(at, at + want.length);
+
+	// Map the old text's indentation to the file's, line by line.
+	const map = new Map<string, string>();
+	for (let j = 0; j < old.length; j++) {
+		if ((old[j] ?? "").trim() === "") continue;
+		const from = indentOf(old[j] ?? "");
+		const to = indentOf(matched[j] ?? "");
+		if (map.has(from) && map.get(from) !== to) return undefined;
+		map.set(from, to);
+	}
+	// For indentation the old text never used, convert by units (for example 4 spaces to a tab).
+	const unit = (xs: string[]) => xs.filter(Boolean).sort((a, b) => a.length - b.length)[0];
+	const oldUnit = unit([...map.keys()].filter((k) => k !== ""));
+	const fileUnit = unit([...map.values()].filter((v) => v !== ""));
+	const reindent = (l: string) => {
+		if (l.trim() === "") return l;
+		const ind = indentOf(l);
+		const mapped = map.get(ind);
+		if (mapped !== undefined) return mapped + l.slice(ind.length);
+		if (
+			oldUnit &&
+			fileUnit &&
+			ind.length % oldUnit.length === 0 &&
+			ind === oldUnit.repeat(ind.length / oldUnit.length)
+		)
+			return fileUnit.repeat(ind.length / oldUnit.length) + l.slice(ind.length);
+		return l;
+	};
+	// Blank lines dropped around the old text are dropped around the new text too.
+	let next = lines(edit.newText);
+	for (let k = 0; k < lead && next.length && (next[0] ?? "").trim() === ""; k++) next = next.slice(1);
+	for (let k = 0; k < trail && next.length && (next.at(-1) ?? "").trim() === ""; k++)
+		next = next.slice(0, -1);
+	const newText = next.map(reindent).join("\n");
+	return { oldText: matched.join("\n"), newText, from: at + 1, to: at + want.length };
 }

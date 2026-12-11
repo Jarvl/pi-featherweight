@@ -15,7 +15,7 @@ import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus, RepairKind } from "../events.ts";
 import type { Settings } from "../settings.ts";
-import { duplicateWarning, editsOf, findDuplicate, notFoundHint, numbered } from "./edits.ts";
+import { duplicateWarning, editsOf, findDuplicate, notFoundHint, repairIndentation } from "./edits.ts";
 import { schemaHint, unknownToolHint } from "./hints.ts";
 import { checkSyntax, type SyntaxChecker } from "./syntax.ts";
 
@@ -67,10 +67,35 @@ export function registerRepair(
 	// File contents before each edit or write, by tool call id.
 	const before = new Map<string, string | undefined>();
 
+	// Notes for the result of a call whose arguments were repaired, by tool call id.
+	const repaired = new Map<string, string>();
+
 	pi.on("tool_call", (event, ctx) => {
-		if (!FILE_TOOLS.has(event.toolName) || !(cfg.syntaxCheck || cfg.duplicateCheck)) return undefined;
-		const path = pathOf(event.input as Record<string, unknown>, ctx.cwd);
-		if (path) before.set(event.toolCallId, readSmall(path));
+		if (!FILE_TOOLS.has(event.toolName)) return undefined;
+		const input = event.input as Record<string, unknown>;
+		const path = pathOf(input, ctx.cwd);
+		if (!path) return undefined;
+		const file = readSmall(path);
+		if (cfg.syntaxCheck || cfg.duplicateCheck) before.set(event.toolCallId, file);
+		if (!cfg.fixIndentation || event.toolName !== "edit" || file === undefined || !Array.isArray(input.edits))
+			return undefined;
+		// pi lets tool_call handlers fix arguments in place.
+		const fixed: string[] = [];
+		for (const e of input.edits as Record<string, unknown>[]) {
+			if (typeof e?.oldText !== "string" || typeof e?.newText !== "string") continue;
+			const r = repairIndentation(file, { oldText: e.oldText, newText: e.newText });
+			if (!r) continue;
+			e.oldText = r.oldText;
+			e.newText = r.newText;
+			fixed.push(`${r.from}-${r.to}`);
+		}
+		if (fixed.length) {
+			report("indent_fixed", event.toolName);
+			repaired.set(
+				event.toolCallId,
+				`Note: your oldText did not match the file's indentation exactly, so it was matched to lines ${fixed.join(", ")} and your newText was re-indented to match. Copy indentation exactly from the file next time.`,
+			);
+		}
 		return undefined;
 	});
 
@@ -78,6 +103,8 @@ export function registerRepair(
 		if (!FILE_TOOLS.has(event.toolName)) return undefined;
 		const had = before.get(event.toolCallId);
 		before.delete(event.toolCallId);
+		const fixNote = repaired.get(event.toolCallId);
+		repaired.delete(event.toolCallId);
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		const path = pathOf(input, ctx.cwd);
 		if (!path) return undefined;
@@ -110,7 +137,13 @@ export function registerRepair(
 				const wasOk = had !== undefined ? (await syntax(path, had, ctx.cwd))?.ok === true : false;
 				const where = after.line ? ` at line ${after.line}` : "";
 				const message = after.message.replace(/[.\s]+$/, "");
-				const lines = after.line ? `\n\`\`\`\n${numbered(now, after.line - 3, after.line + 3)}\n\`\`\`` : "";
+				// Unnumbered, so the model can copy from it without line numbers ending up in an edit.
+				const all = now.split("\n");
+				const a = after.line ? Math.max(1, after.line - 3) : 0;
+				const b = after.line ? Math.min(all.length, after.line + 3) : 0;
+				const lines = after.line
+					? ` (lines ${a}-${b} shown)\n\`\`\`\n${all.slice(a - 1, b).join("\n")}\n\`\`\``
+					: "";
 				if (wasOk && cfg.revertBrokenEdits && had !== undefined) {
 					try {
 						writeFileSync(path, had, "utf8");
@@ -141,6 +174,7 @@ export function registerRepair(
 				notes.push(duplicateWarning(shown, d));
 			}
 		}
+		if (fixNote) notes.unshift(fixNote);
 		return notes.length ? append(notes.join("\n\n")) : undefined;
 	});
 

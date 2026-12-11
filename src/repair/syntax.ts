@@ -81,12 +81,18 @@ const tsByDir = new Map<string, Ts | null>();
 
 function loadTs(cwd: string): Ts | undefined {
 	if (!tsByDir.has(cwd)) {
-		try {
-			const req = createRequire(join(cwd, "noop.js"));
-			tsByDir.set(cwd, req("typescript") as Ts);
-		} catch {
-			tsByDir.set(cwd, null);
+		// The project's own copy first, so its version parses its syntax; then the one installed
+		// with this extension, so projects without typescript are still checked.
+		let ts: Ts | null = null;
+		for (const from of [join(cwd, "noop.js"), import.meta.url]) {
+			try {
+				ts = createRequire(from)("typescript") as Ts;
+				break;
+			} catch {
+				// Try the next place.
+			}
 		}
+		tsByDir.set(cwd, ts);
 	}
 	return tsByDir.get(cwd) ?? undefined;
 }

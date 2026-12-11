@@ -81,6 +81,8 @@ export interface RepairSettings {
 	revertBrokenEdits: boolean;
 	/** Add hints to tool errors: wrong tool names, bad arguments, edit text not found. */
 	hints: boolean;
+	/** Fix an edit whose old text differs from the file only in indentation or trailing spaces. */
+	fixIndentation: boolean;
 }
 
 export interface LoopGuardSettings {
@@ -186,6 +188,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		syntaxCheck: true,
 		revertBrokenEdits: true,
 		hints: true,
+		fixIndentation: true,
 	},
 	loopGuard: {
 		enabled: true,

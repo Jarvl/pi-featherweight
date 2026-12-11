@@ -39,6 +39,7 @@ export type RepairKind =
 	| "reverted"
 	| "syntax_warning"
 	| "edit_hint"
+	| "indent_fixed"
 	| "tool_hint"
 	| "schema_hint"
 	| "repeat_warn"

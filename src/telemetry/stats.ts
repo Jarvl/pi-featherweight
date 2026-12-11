@@ -203,6 +203,7 @@ export function formatSummary(s: SessionSummary): string {
 		[r.duplicate, "duplicate warnings"],
 		[r.reverted, "broken edits undone"],
 		[r.syntax_warning, "syntax warnings"],
+		[r.indent_fixed, "edits with indentation fixed"],
 		[r.edit_hint, "edit-not-found hints"],
 		[r.tool_hint, "wrong-tool hints"],
 		[r.schema_hint, "argument hints"],
