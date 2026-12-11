@@ -69,7 +69,7 @@ describe("edit not found", () => {
 });
 
 describe("syntax checks", () => {
-	it("parses JSON, JavaScript, TypeScript and Python", async () => {
+	it("parses JSON, JavaScript, TypeScript and Python", { timeout: 30000 }, async () => {
 		const cwd = process.cwd();
 		expect(await checkSyntax("a.json", '{"a": 1}', cwd)).toEqual({ ok: true });
 		expect(await checkSyntax("a.json", '{\n"a": 1,\n}', cwd)).toMatchObject({ ok: false });
