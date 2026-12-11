@@ -24,6 +24,8 @@ export interface FeatherweightEvents {
 	 * `gave_up`: checks still failed after the last round. `plan`: unfinished plan steps went back.
 	 * `cannot_start`: a check could not start, so the gate is off for the session.
 	 */
+	/** A repair or loop-guard action on a tool call. */
+	repair: { kind: RepairKind; tool: string };
 	gate: {
 		result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start";
 		check?: string;
@@ -31,6 +33,17 @@ export interface FeatherweightEvents {
 		ms: number;
 	};
 }
+
+export type RepairKind =
+	| "duplicate"
+	| "reverted"
+	| "syntax_warning"
+	| "edit_hint"
+	| "tool_hint"
+	| "schema_hint"
+	| "repeat_warn"
+	| "repeat_block"
+	| "loop_stop";
 
 type Listener<T> = (payload: T) => void;
 

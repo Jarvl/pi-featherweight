@@ -115,6 +115,15 @@ export interface GateRecord {
 	ms: number;
 }
 
+/** A repair or loop-guard action. */
+export interface RepairRecord {
+	t: string;
+	ev: "repair";
+	session: string;
+	kind: string;
+	tool: string;
+}
+
 export type TelemetryRecord =
 	| CallRecord
 	| ToolRecord
@@ -124,7 +133,8 @@ export type TelemetryRecord =
 	| UnloadRecord
 	| CapRecord
 	| HandoffRecord
-	| GateRecord;
+	| GateRecord
+	| RepairRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 

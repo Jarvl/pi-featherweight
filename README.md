@@ -6,7 +6,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
-> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction and the completion gate are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and tool-call repair with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -104,6 +104,19 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "outputFraction": 0.05,
     "planNudge": true
   },
+  "repair": {
+    "enabled": true,
+    "duplicateCheck": true,
+    "syntaxCheck": true,
+    "revertBrokenEdits": true,
+    "hints": true
+  },
+  "loopGuard": {
+    "enabled": true,
+    "warnAt": 2,
+    "blockAt": 3,
+    "stopAfterBlocks": 3
+  },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
   }
@@ -119,6 +132,10 @@ The tail anchor is a short block added after the last message of every request a
 Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. When the model reads a whole file that is over the cap, it gets a map instead: the file's size, an outline with line numbers (Markdown headings, or top-level definitions in code and config), its first lines, and a hint to grep for what it needs or read a section with an offset and limit. Set `fileMap` to false to get the capped head instead. A capped read with an offset or limit starts with a warning naming the lines not shown, and points back to the file at the next offset. While part of a file is unread after a map or a capped read, the tail anchor lists it (up to 3 files) until a later read reaches it or the model greps the file. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
 
 Handoff compaction replaces pi's summary when the context passes `threshold` of the window. The old turns are replaced by a handoff note of at most `noteFraction` of the window. pi still keeps the full history in its session file. The harness writes the parts it knows for certain: the latest request as you wrote it, the plan from the `plan` tool, files read and changed, and the signatures of catalog tools in use. The model, with thinking off, writes the status and next step, the facts established, the changes made and the dead ends. Lines about writing the note are dropped, and when the work only read and searched, "Changes made" is set to none. If the model fails, the note keeps the harness parts. Only the last assistant reply is kept after the note. Its tool results have not been read by the model yet, so they stay in context and the note says so; the note writer does not see them. They share `keptFraction` of the window: small results stay whole, and larger ones keep their start, with the full output saved under `masking.outputsDir`. This keeps the first request after a handoff small. After `maxPerPrompt` handoffs without a new prompt, the turn stops. `/compact` always writes a handoff note, and its instructions focus the note.
+
+Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. Errors also get hints: when an edit's old text is not found, the real lines where its first line appears; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
+
+The loop guard watches for the same tool called with the same arguments, in one prompt, with no successful `edit` or `write` since. The `warnAt`th such call gets a reminder, calls from `blockAt` on are blocked, and after `stopAfterBlocks` blocked calls the run stops with a warning. `plan` has its own guard.
 
 The completion gate runs the repo's checks when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, cheapest first (typecheck, then lint, then tests), with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Checks time out after `checkTimeout` seconds, or `testTimeout` for tests. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
 

@@ -71,6 +71,28 @@ export interface GateSettings {
 	planNudge: boolean;
 }
 
+export interface RepairSettings {
+	enabled: boolean;
+	/** Warn when an edit's new text repeats the lines right next to it. */
+	duplicateCheck: boolean;
+	/** Parse JSON, JavaScript, TypeScript and Python files after edit and write. */
+	syntaxCheck: boolean;
+	/** Undo an edit or write that leaves a file with a syntax error it did not have before. */
+	revertBrokenEdits: boolean;
+	/** Add hints to tool errors: wrong tool names, bad arguments, edit text not found. */
+	hints: boolean;
+}
+
+export interface LoopGuardSettings {
+	enabled: boolean;
+	/** The Nth identical call in one prompt (same tool and arguments, no edit since) gets a reminder. */
+	warnAt: number;
+	/** The Nth identical call and later ones are blocked. */
+	blockAt: number;
+	/** After this many blocked calls in one prompt, the run stops. */
+	stopAfterBlocks: number;
+}
+
 export interface MaskingSettings {
 	enabled: boolean;
 	/** Tool output from this many most recent turns stays whole. A model can override it. */
@@ -120,6 +142,8 @@ export interface Settings {
 	caps: CapSettings;
 	handoff: HandoffSettings;
 	gate: GateSettings;
+	repair: RepairSettings;
+	loopGuard: LoopGuardSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -155,6 +179,19 @@ export const DEFAULT_SETTINGS: Settings = {
 		testTimeout: 300,
 		outputFraction: 0.05,
 		planNudge: true,
+	},
+	repair: {
+		enabled: true,
+		duplicateCheck: true,
+		syntaxCheck: true,
+		revertBrokenEdits: true,
+		hints: true,
+	},
+	loopGuard: {
+		enabled: true,
+		warnAt: 2,
+		blockAt: 3,
+		stopAfterBlocks: 3,
 	},
 	masking: {
 		enabled: true,

@@ -13,6 +13,7 @@ import { EventBus } from "./events.ts";
 import { registerGate } from "./gate/index.ts";
 import { registerHandoff } from "./handoff/index.ts";
 import { registerMasking } from "./masking/index.ts";
+import { registerLoopGuard, registerRepair } from "./repair/index.ts";
 import { loadSettings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
 import { registerTools } from "./tools/index.ts";
@@ -26,6 +27,8 @@ export default function featherweight(pi: ExtensionAPI): void {
 	}
 	const bus = new EventBus();
 	registerTools(pi, settings, bus);
+	registerLoopGuard(pi, settings, bus);
+	registerRepair(pi, settings, bus);
 	const unread = new UnreadTracker();
 	registerCaps(pi, settings, bus, { unread });
 	registerMasking(pi, settings, bus);
