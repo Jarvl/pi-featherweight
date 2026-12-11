@@ -22,12 +22,14 @@ export interface FeatherweightEvents {
 	/**
 	 * The completion gate ran. `pass`: all checks passed. `fail`: a failure went back to the model.
 	 * `gave_up`: checks still failed after the last round. `plan`: unfinished plan steps went back.
-	 * `cannot_start`: a check could not start, so the gate is off for the session.
+	 * `cannot_start`: a check could not start, so the gate is off for the session. `baseline`: the
+	 * checks ran on the unchanged files before the first edit. `preexisting`: checks failed, but only
+	 * with failures that were there before the change, so nothing went back.
 	 */
 	/** A repair or loop-guard action on a tool call. */
 	repair: { kind: RepairKind; tool: string };
 	gate: {
-		result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start";
+		result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start" | "baseline" | "preexisting";
 		check?: string;
 		round: number;
 		ms: number;

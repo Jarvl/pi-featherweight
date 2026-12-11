@@ -46,6 +46,9 @@ export interface SessionSummary {
 		gaveUp: number;
 		plan: number;
 		cannotStart: number;
+		/** Baseline runs before the first edit, and gate runs that failed only with failures already there. */
+		baseline: number;
+		preexisting: number;
 		seconds: number;
 	};
 	/** Average chars/4 estimate and llama.cpp's real prompt count, over calls that have both. */
@@ -134,6 +137,8 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			gaveUp: gates.filter((g) => g.result === "gave_up").length,
 			plan: gates.filter((g) => g.result === "plan").length,
 			cannotStart: gates.filter((g) => g.result === "cannot_start").length,
+			baseline: gates.filter((g) => g.result === "baseline").length,
+			preexisting: gates.filter((g) => g.result === "preexisting").length,
 			seconds: Math.round(gates.reduce((n, g) => n + g.ms, 0) / 1000),
 		},
 		estimate: estimated.length
@@ -220,11 +225,13 @@ export function formatSummary(s: SessionSummary): string {
 		.map(([n, what]) => `${n} ${what}`);
 	if (loops.length) lines.push(`Loop guard: ${loops.join(", ")}`);
 	const g = s.gate;
-	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart > 0) {
+	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart + g.baseline + g.preexisting > 0) {
 		const parts = [`${g.passed} passed`, `${g.failed} failures sent back`];
 		if (g.gaveUp) parts.push(`${g.gaveUp} still failing after the last round`);
 		if (g.plan) parts.push(`${g.plan} unfinished-plan reminders`);
 		if (g.cannotStart) parts.push(`${g.cannotStart} could not start`);
+		if (g.preexisting) parts.push(`${g.preexisting} failing only with earlier failures`);
+		if (g.baseline) parts.push(`${g.baseline} baseline runs`);
 		lines.push(`Completion checks: ${parts.join(", ")}, ${g.seconds} s running checks`);
 	}
 	if (s.estimate) {

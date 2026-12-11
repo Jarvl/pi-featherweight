@@ -3,6 +3,10 @@
  * (cheapest first, stopping at the first failure) and send a failure back as the next message.
  * Runs in pi's `turn_end` hook on a turn that ends with a final answer: the run is still active
  * there, so Escape aborts a running check, and the hook can add a message and continue.
+ *
+ * Baseline: just before the model's first edit or write in a prompt, the checks run once on the
+ * unchanged files (skipped when the files are as the last check run left them). A failure that
+ * was already there then is not sent back; only failures the change added are.
  */
 
 import { createHash } from "node:crypto";
@@ -17,6 +21,7 @@ import { latestPlan, type PlanStep } from "../anchor/anchor.ts";
 import type { EventBus } from "../events.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
+import { failureNames, newFailures, type Outcome } from "./failures.ts";
 
 export interface RunResult {
 	/** Exit code; null when the check could not run or was killed. */
@@ -153,6 +158,17 @@ export function registerGate(
 	let lastFailed = false;
 	// Set when a check could not start; the gate stays off for the session.
 	let broken = false;
+	// Each check's outcome on the files as they were before this prompt's first edit.
+	const baseline = new Map<string, Outcome>();
+	// Each check's outcome from the last gate run, with the files' fingerprint after it: reused as
+	// the next prompt's baseline while the files stay the same.
+	const lastRun = new Map<string, { print: string | undefined; outcome: Outcome }>();
+	let baselineTaken = false;
+	const outcomeOf = (r: RunResult): Outcome => ({
+		code: r.code,
+		timedOut: r.timedOut,
+		failures: r.code === 0 ? [] : failureNames(r.output),
+	});
 
 	const checksFor = (cwd: string) => {
 		if (detectedFor !== cwd) {
@@ -167,6 +183,8 @@ export function registerGate(
 			: d.checks.length
 				? `checks: ${d.checks.map((c) => (c.kind === "custom" ? c.command : c.kind)).join(", ")}`
 				: "checks: none found";
+	const timeoutFor = (check: Check) =>
+		check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout;
 	const setStatus = (ctx: ExtensionContext, text: string | undefined) => {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, text);
 	};
@@ -174,6 +192,7 @@ export function registerGate(
 	pi.on("session_start", (_event, ctx) => {
 		detectedFor = "";
 		broken = false;
+		lastRun.clear();
 		setStatus(ctx, statusText(checksFor(ctx.cwd)));
 	});
 
@@ -183,7 +202,36 @@ export function registerGate(
 		planned = false;
 		edited = false;
 		lastFailed = false;
+		baselineTaken = false;
+		baseline.clear();
 		lastPrint = await fingerprint(ctx.cwd);
+	});
+
+	// Before the first edit or write of a prompt, record how the checks do on the unchanged files.
+	pi.on("tool_call", async (event, ctx) => {
+		if (!cfg.baseline || baselineTaken || broken || !CHANGE_TOOLS.has(event.toolName)) return undefined;
+		baselineTaken = true;
+		const d = checksFor(ctx.cwd);
+		if (d.checks.length === 0) return undefined;
+		const print = await fingerprint(ctx.cwd);
+		const started = Date.now();
+		let ran = 0;
+		for (const check of d.checks) {
+			const known = lastRun.get(check.command);
+			if (known && print !== undefined && known.print === print) {
+				baseline.set(check.command, known.outcome);
+				continue;
+			}
+			setStatus(ctx, `checks: baseline ${check.command}`);
+			const signal = ctx.signal;
+			const result = await run(check.command, ctx.cwd, { timeoutSeconds: timeoutFor(check), signal });
+			if (signal?.aborted || ctx.signal?.aborted) break;
+			ran++;
+			if (couldNotStart(result) === undefined) baseline.set(check.command, outcomeOf(result));
+		}
+		setStatus(ctx, statusText(d));
+		if (ran > 0) bus?.emit("gate", { result: "baseline", round: rounds, ms: Date.now() - started });
+		return undefined;
 	});
 
 	pi.on("tool_execution_end", (event) => {
@@ -241,19 +289,28 @@ export function registerGate(
 		lastPrint = print;
 
 		const started = Date.now();
-		let failed: { check: Check; result: RunResult } | undefined;
+		let failed: { check: Check; result: RunResult; fresh?: string[]; old: number } | undefined;
+		const preexisting: string[] = [];
+		const results: [Check, RunResult][] = [];
 		for (const check of d.checks) {
 			setStatus(ctx, `checks: running ${check.command}`);
-			const timeoutSeconds =
-				check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout;
 			const signal = ctx.signal;
-			const result = await run(check.command, ctx.cwd, { timeoutSeconds, signal });
+			const result = await run(check.command, ctx.cwd, { timeoutSeconds: timeoutFor(check), signal });
 			if (signal?.aborted || ctx.signal?.aborted) {
 				setStatus(ctx, statusText(d));
 				return undefined;
 			}
+			results.push([check, result]);
 			if (result.code !== 0) {
-				failed = { check, result };
+				const before = baseline.get(check.command);
+				const fresh =
+					couldNotStart(result) === undefined ? newFailures(before, outcomeOf(result)) : undefined;
+				// Everything that fails now already failed before the change: not the model's to fix.
+				if (fresh !== undefined && fresh.length === 0) {
+					preexisting.push(check.command);
+					continue;
+				}
+				failed = { check, result, fresh, old: before?.failures.length ?? 0 };
 				break;
 			}
 		}
@@ -261,13 +318,22 @@ export function registerGate(
 		const ms = Date.now() - started;
 		// Checks may write files (snapshots, caches); count them as the new baseline.
 		lastPrint = await fingerprint(ctx.cwd);
+		// These results describe the files as they are now: the next prompt's baseline if nothing changes.
+		for (const [check, result] of results)
+			if (couldNotStart(result) === undefined)
+				lastRun.set(check.command, { print: lastPrint, outcome: outcomeOf(result) });
 
 		if (!failed) {
 			lastFailed = false;
-			bus?.emit("gate", { result: "pass", round: rounds, ms });
+			bus?.emit("gate", { result: preexisting.length ? "preexisting" : "pass", round: rounds, ms });
+			if (preexisting.length && ctx.hasUI)
+				ctx.ui.notify(
+					`[featherweight] ${preexisting.map((c) => `\`${c}\``).join(", ")} still fails, but only with failures that were there before this change.`,
+					"info",
+				);
 			return undefined;
 		}
-		const { check, result } = failed;
+		const { check, result, fresh, old } = failed;
 		// A check that cannot start is a setup problem for the user, not something for the model to fix.
 		const startError = couldNotStart(result);
 		if (startError !== undefined) {
@@ -309,14 +375,21 @@ export function registerGate(
 			}
 		}
 		const how = result.timedOut
-			? `timed out after ${check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout} s`
+			? `timed out after ${timeoutFor(check)} s`
 			: result.code === null
 				? "could not run"
 				: `failed with exit code ${result.code}`;
 		const shown = tail.cut ? `The end of its output:${saved}` : "Its output:";
+		const newOnes =
+			fresh && fresh.length > 0
+				? `\n${old} failure${old === 1 ? " was" : "s were"} already there before your change; ignore ${old === 1 ? "it" : "them"}. New since your change:\n${fresh
+						.slice(0, 20)
+						.map((f) => `- ${f}`)
+						.join("\n")}${fresh.length > 20 ? `\n- ... and ${fresh.length - 20} more` : ""}`
+				: "";
 		return send(
-			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}. ${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), or the failure is unrelated to your task, do not change anything; say so in your final answer.`,
-			{ kind: "check", command: check.command, code: result.code, round: rounds },
+			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}.${newOnes}\n${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), or the failure is unrelated to your task, do not change anything; say so in your final answer.`,
+			{ kind: "check", command: check.command, code: result.code, round: rounds, newFailures: fresh },
 		);
 	});
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { detectChecks, parseAgentsBlock } from "../src/gate/detect.ts";
+import { failureNames, newFailures } from "../src/gate/failures.ts";
 import { couldNotStart, GATE_MESSAGE_TYPE, type RunResult, registerGate, tailOf } from "../src/gate/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -30,6 +31,7 @@ describe("check detection", () => {
 			"package.json",
 			JSON.stringify({ scripts: { test: "vitest", lint: "biome check .", typecheck: "tsc" } }),
 		);
+		put("node_modules/.bin/vitest", "");
 		expect(commands()).toEqual(["npm run typecheck", "npm run lint", "npm test"]);
 		put("pnpm-lock.yaml", "");
 		expect(commands()).toEqual(["pnpm run typecheck", "pnpm run lint", "pnpm run test"]);
@@ -46,6 +48,20 @@ describe("check detection", () => {
 		expect(commands()).toEqual([]);
 		put("node_modules/.bin/tsc", "");
 		expect(commands()).toEqual(["npx tsc --noEmit"]);
+	});
+
+	it("skips package.json scripts whose tools are not installed, and uses the repo's other files", () => {
+		// Sphinx keeps a package.json for browser tests it never installs, and runs pytest from make.
+		put(
+			"package.json",
+			JSON.stringify({ scripts: { test: "./node_modules/.bin/karma start --single-run" } }),
+		);
+		put("Makefile", "test:\n\t@$(PYTHON) -m pytest -v $(TEST)\n");
+		expect(commands()).toEqual(["make test"]);
+		put("package.json", JSON.stringify({ scripts: { test: "jest", lint: "node lint.js" } }));
+		expect(commands()).toEqual(["npm run lint"]);
+		put("node_modules/.bin/jest", "");
+		expect(commands()).toEqual(["npm run lint", "npm test"]);
 	});
 
 	it("finds Python, Rust, Go, .NET and Makefile checks", async () => {
@@ -166,6 +182,11 @@ describe("gate hook", () => {
 		const prompt = () => pi.emit("before_agent_start", {}, ctx);
 		const edit = (toolName = "edit", isError = false) =>
 			pi.emit("tool_execution_end", { toolName, isError }, ctx);
+		// The model's edit as pi runs it: tool_call before the change, tool_execution_end after.
+		const editCall = async (toolName = "edit") => {
+			await pi.emit("tool_call", { toolName, toolCallId: "t", input: {} }, ctx);
+			await edit(toolName);
+		};
 		return {
 			pi,
 			ctx,
@@ -174,6 +195,7 @@ describe("gate hook", () => {
 			settle,
 			prompt,
 			edit,
+			editCall,
 			notify,
 			setStatus,
 			change: (t: string) => (tree = t),
@@ -354,10 +376,158 @@ describe("gate hook", () => {
 		expect(events.map((e) => e.result)).toEqual(["plan"]);
 	});
 
+	const sphinxBefore = {
+		code: 1,
+		output:
+			"tests/test_a.py::test_x PASSED\nFAILED tests/test_util_i18n.py::test_format_date - AssertionError: x\nFAILED tests/test_build.py::test_html - OSError\n== 2 failed, 98 passed in 85.2s ==",
+		timedOut: false,
+	};
+
+	it("runs a baseline before the first edit and lets failures that were already there pass", async () => {
+		const { settle, prompt, editCall, run, events, notify } = setup([
+			{ code: 0, output: "ok", timedOut: false },
+			sphinxBefore,
+			{ code: 0, output: "ok", timedOut: false },
+			{ ...sphinxBefore, output: sphinxBefore.output.replace("85.2s", "90.1s") },
+		]);
+		await prompt();
+		await editCall();
+		expect(run).toHaveBeenCalledTimes(2);
+		// A second edit in the same prompt runs no new baseline.
+		await editCall();
+		expect(run).toHaveBeenCalledTimes(2);
+		expect(await settle()).toBeUndefined();
+		expect(run).toHaveBeenCalledTimes(4);
+		expect(events.map((e) => e.result)).toEqual(["baseline", "preexisting"]);
+		expect(notify).toHaveBeenCalledWith(
+			expect.stringContaining("only with failures that were there before"),
+			"info",
+		);
+	});
+
+	it("sends back only the failures the change added", async () => {
+		const { settle, prompt, editCall } = setup([
+			{ code: 0, output: "ok", timedOut: false },
+			sphinxBefore,
+			{ code: 0, output: "ok", timedOut: false },
+			{
+				...sphinxBefore,
+				output: `FAILED tests/test_util_i18n.py::test_babel - KeyError\n${sphinxBefore.output}`,
+			},
+		]);
+		await prompt();
+		await editCall();
+		const msg = (await settle())?.entries[0]?.content ?? "";
+		expect(msg).toContain(
+			"2 failures were already there before your change; ignore them. New since your change:\n- tests/test_util_i18n.py::test_babel",
+		);
+		expect(msg).not.toContain("- tests/test_build.py::test_html");
+	});
+
+	it("sends back a failure in a check that passed before the change", async () => {
+		const { settle, prompt, editCall, events } = setup([
+			{ code: 0, output: "ok", timedOut: false },
+			{ code: 0, output: "ok", timedOut: false },
+			{ code: 2, output: "src/a.ts(3,1): error TS2304: Cannot find name 'x'.", timedOut: false },
+		]);
+		await prompt();
+		await editCall();
+		const msg = (await settle())?.entries[0]?.content ?? "";
+		expect(msg).toContain("`npm run typecheck` failed with exit code 2.\nIts output:");
+		expect(events.map((e) => e.result)).toEqual(["baseline", "fail"]);
+	});
+
+	it("reuses the last check results as the next prompt's baseline while the files stay the same", async () => {
+		const { settle, prompt, editCall, run, change } = setup([
+			{ code: 0, output: "ok", timedOut: false },
+			sphinxBefore,
+			{ code: 0, output: "ok", timedOut: false },
+			sphinxBefore,
+		]);
+		await prompt();
+		await editCall();
+		expect(await settle()).toBeUndefined();
+		expect(run).toHaveBeenCalledTimes(4);
+		await prompt();
+		await editCall();
+		expect(run).toHaveBeenCalledTimes(4);
+		// Files changed since (say, by the user): the baseline runs again.
+		change("user edit");
+		await prompt();
+		await editCall();
+		expect(run).toHaveBeenCalledTimes(6);
+	});
+
+	it("can run without a baseline", async () => {
+		const { settle, prompt, editCall, run } = setup([sphinxBefore], { baseline: false });
+		await prompt();
+		await editCall();
+		expect(run).not.toHaveBeenCalled();
+		expect((await settle())?.continue).toBe(true);
+	});
+
 	it("can be switched off", () => {
 		const pi = fakePi();
 		registerGate(pi.api, mergeSettings(DEFAULT_SETTINGS, { gate: { enabled: false } }));
 		expect(pi.handlers.size).toBe(0);
+	});
+});
+
+describe("failure names", () => {
+	it("finds failed tests in common runners' output, without timings", () => {
+		const out = [
+			"FAILED tests/test_x.py::test_y - AssertionError: assert 1 == 2",
+			`FAILED tests/test_long.py::test_page - assert '${"x".repeat(2000)}'`,
+			"ERROR: test_z (auth_tests.test_forms.T)",
+			"FAIL: test_w (auth_tests.test_forms.T)",
+			"not ok 3 - adds numbers",
+			" FAIL  test/a.test.ts > math > adds (12ms)",
+			"--- FAIL: TestParse (0.00s)",
+			"test tests::parse ... FAILED",
+			"\u001b[31mnot ok 4 - colored\u001b[0m",
+			// Log lines with positions don't count once a test is named.
+			"links.txt:12: [broken] http://x: object at 0x7fe629362550",
+			"all good here",
+		].join("\n");
+		expect(failureNames(out)).toEqual([
+			"tests/test_x.py::test_y",
+			"tests/test_long.py::test_page",
+			"test_z (auth_tests.test_forms.T)",
+			"test_w (auth_tests.test_forms.T)",
+			"adds numbers",
+			"test/a.test.ts > math > adds",
+			"TestParse",
+			"tests::parse",
+			"colored",
+		]);
+	});
+
+	it("finds type errors and lint findings without positions when no test is named", () => {
+		const out = [
+			"src/a.ts(3,1): error TS2304: Cannot find name 'x'.",
+			"src/a.ts(9,4): error TS2304: Cannot find name 'x'.",
+			"pkg/mod.py:12: error: Incompatible types",
+			"pkg/mod.py:3:5: F401 'os' imported but unused",
+			"Found 3 errors.",
+		].join("\n");
+		expect(failureNames(out)).toEqual([
+			"src/a.ts: error TS2304: Cannot find name 'x'.",
+			"pkg/mod.py: error: Incompatible types",
+			"pkg/mod.py: F401 'os' imported but unused",
+		]);
+	});
+
+	it("compares a failure with the baseline", () => {
+		const o = (code: number | null, failures: string[], timedOut = false) => ({ code, failures, timedOut });
+		expect(newFailures(undefined, o(1, ["a"]))).toBeUndefined();
+		expect(newFailures(o(0, []), o(1, ["a"]))).toBeUndefined();
+		expect(newFailures(o(1, ["a", "b"]), o(1, ["a"]))).toEqual([]);
+		expect(newFailures(o(1, ["a"]), o(1, ["a", "c"]))).toEqual(["c"]);
+		expect(newFailures(o(2, []), o(2, []))).toEqual([]);
+		expect(newFailures(o(2, []), o(1, []))).toBeUndefined();
+		expect(newFailures(o(1, ["a"]), o(1, []))).toBeUndefined();
+		expect(newFailures(o(null, [], true), o(null, [], true))).toEqual([]);
+		expect(newFailures(o(1, ["a"]), o(null, [], true))).toBeUndefined();
 	});
 });
 
@@ -386,10 +556,12 @@ describe("gate stats", () => {
 			},
 			{ t, ev: "gate" as const, session: "s", result: "pass" as const, round: 1, ms: 3000 },
 			{ t, ev: "gate" as const, session: "s", result: "plan" as const, round: 0, ms: 0 },
+			{ t, ev: "gate" as const, session: "s", result: "baseline" as const, round: 0, ms: 2000 },
+			{ t, ev: "gate" as const, session: "s", result: "preexisting" as const, round: 0, ms: 1000 },
 		];
 		const text = formatSummary(summarizeSession(records as never, "s"));
 		expect(text).toContain(
-			"Completion checks: 1 passed, 1 failures sent back, 1 unfinished-plan reminders, 7 s running checks",
+			"Completion checks: 1 passed, 1 failures sent back, 1 unfinished-plan reminders, 1 failing only with earlier failures, 1 baseline runs, 10 s running checks",
 		);
 	});
 });
