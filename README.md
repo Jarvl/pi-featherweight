@@ -1,4 +1,27 @@
-# pi-featherweight
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="pi-featherweight: lean, low-context extensions for the pi coding agent on small local models" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Jarvl/pi-featherweight/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Jarvl/pi-featherweight/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;style=flat-square" alt="CI"></a>
+  <a href="package.json"><img src="https://img.shields.io/github/package-json/v/Jarvl/pi-featherweight?label=version&amp;color=2dd4bf&amp;style=flat-square" alt="Version"></a>
+  <a href="#readme"><img src="https://img.shields.io/badge/status-early-f59e0b?style=flat-square" alt="Status: early"></a>
+  <a href="https://github.com/badlogic/pi-mono"><img src="https://img.shields.io/badge/pi-extension%20package-a78bfa?style=flat-square" alt="pi extension package"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.19-339933?logo=nodedotjs&amp;logoColor=white&amp;style=flat-square" alt="Node 22.19 or later"></a>
+  <a href="tsconfig.json"><img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&amp;logoColor=white&amp;style=flat-square" alt="TypeScript"></a>
+  <a href="biome.json"><img src="https://img.shields.io/badge/lint-Biome-60a5fa?logo=biome&amp;logoColor=white&amp;style=flat-square" alt="Linted with Biome"></a>
+  <a href="https://github.com/ggml-org/llama.cpp"><img src="https://img.shields.io/badge/llama.cpp-local%20models-0f172a?style=flat-square" alt="Built for llama.cpp"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-to%20be%20decided-lightgrey?style=flat-square" alt="License: to be decided"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#modules">Modules</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#how-the-modules-work">How the modules work</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/research.md">Research</a>
+</p>
 
 Lightweight, low-context extensions for running the [pi](https://github.com/badlogic/pi-mono) coding agent on small local models.
 
@@ -6,6 +29,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
+> [!NOTE]
 > **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and tool-call repair with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
@@ -48,11 +72,16 @@ pi-featherweight replaces pi's built-in `tool_search`, so turn the built-in one 
 { "extensions": ["-builtin:tool-search"] }
 ```
 
+### Session stats
+
 Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns, anchor), cache hit rate, prompt processing time, generation speed, tool usage, the declared tools with their schema sizes, catalog searches, masking batches, idle unloads, anchor size, capped outputs, and the 4-characters-per-token estimate against llama.cpp's real prompt count.
 
 ## Settings
 
 All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you leave out uses the default. A missing or invalid file falls back to defaults with a warning.
+
+<details>
+<summary><b>Full settings file with every default</b></summary>
 
 ```json
 {
@@ -125,19 +154,67 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
 }
 ```
 
+</details>
+
+Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
+
+## How the modules work
+
+Each module reads its own block of the settings file. Expand one for the details.
+
+<details>
+<summary><b>Allowlist and tool catalog</b> &nbsp;<code>tools</code></summary>
+
 `tools.allow` is the only set of tools the model sees at the start of a session. Every other tool, including tools from community packages and MCP servers, stays off until the model finds it with `tool_search`, which loads up to `maxLoad` matches whose score is at least `minRelativeScore` of the best match's. Weaker matches are listed but not loaded. A tool that a tool call turns on itself (pi-web-access's `web_enable` does this) stays on the same way. With `moveHints` on, tools outside the allowlist add nothing to the system prompt, even after `tool_search` loads them: their one-line snippet and usage notes come back in the `tool_search` result that loads them (a snippet that only repeats the description is left out). The system prompt text then stays the same for the whole session, and the notes are shown once instead of in every request. Whether this also saves prompt processing depends on the model's chat template: where the system prompt comes before the tool list, loading a tool no longer reprocesses the tool list. Qwen3.5's template puts the tool list first, so there a load reprocesses from the new tool onward either way. See [docs/mcp.md](docs/mcp.md) for MCP servers.
+
+</details>
+
+<details>
+<summary><b>Observation masking and idle unloading</b> &nbsp;<code>masking</code></summary>
 
 Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, `batchTurns` turns at a time so the prompt is rebuilt once per batch. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
+</details>
+
+<details>
+<summary><b>Tail anchor and the plan tool</b> &nbsp;<code>anchor</code></summary>
+
 The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. A plan identical to the last one is answered with a reminder to get on with the work, and a fourth plan call in a row with no other tool between is refused. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
+
+</details>
+
+<details>
+<summary><b>Output caps and search-first reads</b> &nbsp;<code>caps</code></summary>
 
 Output caps keep any single tool result, MCP tools included, within `toolOutputFraction` of the window. When the model reads a whole file that is over the cap, it gets a map instead: the file's size, an outline with line numbers (Markdown headings, or top-level definitions in code and config), its first lines, and a hint to grep for what it needs or read a section with an offset and limit. Set `fileMap` to false to get the capped head instead. A capped read with an offset or limit starts with a warning naming the lines not shown, and points back to the file at the next offset. While part of a file is unread after a map or a capped read, the tail anchor lists it (up to 3 files) until a later read reaches it or the model greps the file. Bash and PowerShell keep their last lines, with the note first. Other tools keep their first lines, and their full output is saved under `masking.outputsDir`. Caps count real tokens with llama.cpp's `/tokenize` for the model in use, so output that is mostly digits or symbols is cut to the same token budget as prose. Output shorter in characters than the budget in tokens is never counted. If `/tokenize` fails, the caps fall back to 4 characters per token and retry the server after 5 minutes. Project instruction files such as AGENTS.md share `contextFilesFraction` of the window, and a cut file ends with a pointer to the full file.
 
+</details>
+
+<details>
+<summary><b>Handoff compaction</b> &nbsp;<code>handoff</code></summary>
+
 Handoff compaction replaces pi's summary when the context passes `threshold` of the window. The old turns are replaced by a handoff note of at most `noteFraction` of the window. pi still keeps the full history in its session file. The harness writes the parts it knows for certain: the latest request as you wrote it, the plan from the `plan` tool, files read and changed, and the signatures of catalog tools in use. The model, with thinking off, writes the status and next step, the facts established, the changes made and the dead ends. Lines about writing the note are dropped, and when the work only read and searched, "Changes made" is set to none. If the model fails, the note keeps the harness parts. Only the last assistant reply is kept after the note. Its tool results have not been read by the model yet, so they stay in context and the note says so; the note writer does not see them. They share `keptFraction` of the window: small results stay whole, and larger ones keep their start, with the full output saved under `masking.outputsDir`. This keeps the first request after a handoff small. After `maxPerPrompt` handoffs without a new prompt, the turn stops. `/compact` always writes a handoff note, and its instructions focus the note.
+
+pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. For other window sizes, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
+
+</details>
+
+<details>
+<summary><b>Tool-call repair</b> &nbsp;<code>repair</code></summary>
 
 Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
 
+</details>
+
+<details>
+<summary><b>Loop guard</b> &nbsp;<code>loopGuard</code></summary>
+
 The loop guard watches for the same tool called with the same arguments, in one prompt, with no successful `edit` or `write` since. The `warnAt`th such call gets a reminder, calls from `blockAt` on are blocked, and after `stopAfterBlocks` blocked calls the run stops with a warning. `plan` has its own guard.
+
+</details>
+
+<details>
+<summary><b>Completion gate</b> &nbsp;<code>gate</code></summary>
 
 The completion gate runs the repo's checks when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, cheapest first (typecheck, then lint, then tests), with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Checks time out after `checkTimeout` seconds, or `testTimeout` for tests. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
 
@@ -162,11 +239,14 @@ completion-checks:
 
 `completion-checks: none` turns the gate off for that repo.
 
-pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. For other window sizes, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
+</details>
 
-Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
+<details>
+<summary><b>Telemetry</b> &nbsp;<code>telemetry</code></summary>
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine. The system and tools slots are counted exactly with llama.cpp's `/tokenize` each time the system prompt or tool set changes; the other slots split the rest of the reported prompt tokens by their share of characters.
+
+</details>
 
 ## Measuring
 
