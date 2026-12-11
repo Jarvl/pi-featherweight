@@ -156,23 +156,89 @@ export function toolsInUse(
 	return names.map((n) => signature(byName.get(n) ?? { name: n }));
 }
 
-export const NOTE_SYSTEM_PROMPT = `You write handoff notes. The conversation below is being removed from an AI coding assistant's context to free space, and your note is all it will keep. The task, plan, files and tools are added separately, so do not repeat them.
+export const NOTE_SYSTEM_PROMPT = `You write handoff notes. You are not the assistant in the conversation and you do not continue its work. The conversation below is between a user and an AI coding assistant. It is being removed from the assistant's context to free space, and your note is all the assistant will keep. The task, plan, files and tools are added to the note separately, so do not repeat them.
 
 Write exactly these four sections, terse, with file paths and line numbers where they matter:
 
 Status and next step:
-(where the work stands, and the very next action)
+(where the user's task stands, and the assistant's next action on that task)
 
 Facts established:
-- (findings the work depends on: values, causes, locations)
+- (findings the task depends on: values, causes, locations)
 
 Changes made:
-- (what was edited or created, and why)
+- (files the assistant edited or created, or commands that changed something, and why. Reading or searching a file is not a change.)
 
 Dead ends:
 - (what was tried and failed, so it is not repeated)
 
-Write "none" for an empty section. Do not call tools. Do not continue the conversation.`;
+Write "none" for an empty section. Only state what the conversation shows; never guess what a file or output contains. Writing this note is not part of the task: never mention the note in it. Do not call tools. Do not continue the conversation.`;
+
+/** Tools that only look at things. A turn that used only these changed nothing. */
+export const LOOK_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "plan", "tool_search"]);
+
+/** Whether any successful call might have changed something (an edit, write, bash or other tool). */
+export function mayHaveChanged(messages: readonly MessageLike[]): boolean {
+	const ok = new Set(
+		messages.filter((m) => m.role === "toolResult" && !m.isError && m.toolCallId).map((m) => m.toolCallId),
+	);
+	return messages.some((m) =>
+		toolCalls(m).some((c) => ok.has(c.id ?? "") && !LOOK_ONLY_TOOLS.has(c.name ?? "")),
+	);
+}
+
+/**
+ * The calls of the last assistant message whose results come after it, unread by the model.
+ * Returns short labels such as `read src/a.ts`.
+ */
+export function pendingCalls(messages: readonly MessageLike[]): string[] {
+	const last = messages.length - 1;
+	if (messages[last]?.role !== "toolResult") return [];
+	let i = last;
+	while (i >= 0 && messages[i]?.role === "toolResult") i--;
+	const assistant = messages[i];
+	if (!assistant) return [];
+	const done = new Set(messages.slice(i + 1).map((m) => m.toolCallId));
+	return toolCalls(assistant)
+		.filter((c) => done.has(c.id))
+		.map((c) => {
+			const a = (c.arguments ?? {}) as Record<string, unknown>;
+			const arg = [a.path, a.pattern, a.command, a.query].find((v) => typeof v === "string") as
+				| string
+				| undefined;
+			return arg ? `${c.name} ${arg.length > 60 ? `${arg.slice(0, 57)}...` : arg}` : (c.name ?? "tool");
+		});
+}
+
+/** Messages without the trailing tool results the model has not read yet. */
+export function withoutPending(messages: readonly MessageLike[]): MessageLike[] {
+	let end = messages.length;
+	while (end > 0 && messages[end - 1]?.role === "toolResult") end--;
+	return messages.slice(0, end);
+}
+
+const SECTION_HEADS = ["Status and next step:", "Facts established:", "Changes made:", "Dead ends:"];
+
+/**
+ * Cleans the model's sections: drops lines about writing the note (small models describe their
+ * own job as the next step), and sets "Changes made" to none when nothing could have changed.
+ */
+export function cleanBody(body: string, opts: { noChanges: boolean }): string {
+	const aboutNote = /\b(handoff note|this note|the note sections?|write the (note|sections))\b/i;
+	const lines = body.split("\n").filter((l) => !aboutNote.test(l) || SECTION_HEADS.includes(l.trim()));
+	let out = lines.join("\n");
+	if (opts.noChanges) {
+		const at = out.indexOf("Changes made:");
+		if (at >= 0) {
+			const rest = out.slice(at + "Changes made:".length);
+			const next = SECTION_HEADS.map((h) => rest.indexOf(`\n${h}`)).filter((n) => n >= 0);
+			const end = next.length ? Math.min(...next) : rest.length;
+			const after = rest.slice(end).trim();
+			out = `${out.slice(0, at)}Changes made:\nnone${after ? `\n\n${after}` : ""}`;
+		}
+	}
+	return out.trim();
+}
 
 const MARK = { done: "[x]", doing: "[>]", todo: "[ ]" } as const;
 
@@ -183,6 +249,8 @@ export interface NoteParts {
 	body: string;
 	files: { read: string[]; changed: string[] };
 	tools: string[];
+	/** Calls whose results follow the note and the model has not read yet. */
+	pending?: string[];
 }
 
 const list = (xs: string[], max: number) =>
@@ -206,6 +274,10 @@ export function buildNote(p: NoteParts): string {
 	if (p.files.read.length) files.push(`Files read: ${list(p.files.read, 20)}`);
 	if (files.length) parts.push(files.join("\n"));
 	if (p.tools.length) parts.push(`Tools in use (call them directly):\n${p.tools.join("\n")}`);
+	if (p.pending?.length)
+		parts.push(
+			`Your last tool calls (${list(p.pending, 8)}) returned the results that follow this note. You have not read them yet: read them before deciding what to do next.`,
+		);
 	return `<${HANDOFF_TAG}>\n${parts.join("\n\n")}\n</${HANDOFF_TAG}>`;
 }
 

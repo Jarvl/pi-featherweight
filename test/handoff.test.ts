@@ -5,16 +5,20 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnchor } from "../src/anchor/anchor.ts";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { registerHandoff, type WriteRequest } from "../src/handoff/index.ts";
+import { fairShares, registerHandoff, type WriteRequest } from "../src/handoff/index.ts";
 import {
 	buildNote,
+	cleanBody,
 	clipTranscript,
 	filesTouched,
 	latestRequest,
+	mayHaveChanged,
 	notePlan,
 	noteTask,
+	pendingCalls,
 	signature,
 	toolsInUse,
+	withoutPending,
 } from "../src/handoff/note.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -106,6 +110,45 @@ describe("note parts", () => {
 	});
 });
 
+describe("note cleanup", () => {
+	it("finds unread results and look-only turns", () => {
+		const msgs = [
+			user("go"),
+			call("g", "grep", { pattern: "foo" }),
+			result("g", "grep", "a.ts:1"),
+			{
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "r1", name: "read", arguments: { path: "a.ts" } },
+					{ type: "toolCall", id: "r2", name: "read", arguments: { path: "b.ts" } },
+				],
+			},
+			result("r1", "read", "A"),
+			result("r2", "read", "B"),
+		];
+		expect(pendingCalls(msgs)).toEqual(["read a.ts", "read b.ts"]);
+		expect(withoutPending(msgs)).toHaveLength(4);
+		expect(pendingCalls(withoutPending(msgs))).toEqual([]);
+		expect(mayHaveChanged(msgs)).toBe(false);
+		expect(mayHaveChanged([...msgs, call("b", "bash", { command: "rm x" }), result("b", "bash", "")])).toBe(
+			true,
+		);
+		// A failed edit changed nothing.
+		expect(
+			mayHaveChanged([...msgs, call("e", "edit", { path: "a.ts" }), result("e", "edit", "no", true)]),
+		).toBe(false);
+	});
+
+	it("keeps section heads and other sections when clearing changes", () => {
+		const body =
+			"Status and next step:\nfix it\n\nChanges made:\n- read a.ts\n- read b.ts\n\nDead ends:\nnone";
+		expect(cleanBody(body, { noChanges: true })).toBe(
+			"Status and next step:\nfix it\n\nChanges made:\nnone\n\nDead ends:\nnone",
+		);
+		expect(cleanBody(body, { noChanges: false })).toBe(body);
+	});
+});
+
 describe("handoff hook", () => {
 	let dir: string;
 	beforeEach(async () => {
@@ -191,9 +234,58 @@ describe("handoff hook", () => {
 		const req = write.mock.calls[0]?.[0] as WriteRequest;
 		expect(req.user).toContain("npm run build");
 		expect(req.user).toContain("Find why the build fails");
+		// The build output the model has not read yet stays out of the writer's input and is
+		// flagged in the note, which the kept result follows.
+		expect(req.user).not.toContain("yyyy");
+		expect(req.user).toContain("(bash npm run build) have results it has not read yet");
+		expect(req.user).toContain("Files the assistant changed with edit or write: src/a.ts.");
+		expect(req.system).toContain("You are not the assistant in the conversation");
+		expect(note).toContain(
+			"Your last tool calls (bash npm run build) returned the results that follow this note. You have not read them yet",
+		);
 		expect(events).toEqual([
 			{ reason: "threshold", noteTokens: expect.any(Number), tokensBefore: 8000, modelWritten: true },
 		]);
+	});
+
+	it("drops lines about the note and clears changes when nothing could have changed", async () => {
+		const pi = fakePi();
+		const write = vi.fn(async () => ({
+			text: "Status and next step:\nRead a.ts; next step is to write the handoff note sections.\n\nFacts established:\n- a.ts exports x\n\nChanges made:\n- Read src/a.ts\n\nDead ends:\nnone",
+		}));
+		registerHandoff(pi.api, DEFAULT_SETTINGS, undefined, { write, counter: () => async () => undefined });
+		const msgs = [
+			user("What does a.ts export?"),
+			call("r1", "read", { path: "src/a.ts" }),
+			result("r1", "read", "export const x = 1;"),
+			{ role: "assistant", content: [{ type: "text", text: "It exports x." }] },
+		];
+		const entries = msgs.map((m, i) => ({ id: `e${i}`, type: "message", message: m }));
+		const [h] = pi.handlers.get("session_before_compact") ?? [];
+		const r = (await h?.(
+			{
+				reason: "manual",
+				signal: new AbortController().signal,
+				branchEntries: entries,
+				preparation: {
+					messagesToSummarize: msgs,
+					turnPrefixMessages: [],
+					firstKeptEntryId: "e3",
+					tokensBefore: 9000,
+				},
+			},
+			{
+				model: { id: "m", contextWindow: 10000 },
+				hasUI: false,
+				abort: vi.fn(),
+				sessionManager: { getSessionId: () => "s" },
+			},
+		)) as { compaction: { summary: string } };
+		const note = r.compaction.summary;
+		expect(note).not.toContain("handoff note sections");
+		expect(note).toContain("Status and next step:\n\nFacts established:\n- a.ts exports x");
+		expect(note).toContain("Changes made:\nnone\n\nDead ends:");
+		expect(note).not.toContain("Your last tool calls");
 	});
 
 	it("keeps the harness parts when the model fails", async () => {
@@ -239,33 +331,59 @@ describe("handoff hook", () => {
 		};
 	}
 
-	it("moves large kept tool results out of context after a handoff", async () => {
+	it("keeps unread tool results after a handoff, cutting large ones to a shared budget", async () => {
 		const { pi, ctx } = setup();
 		const note = buildNote({ task: "t", body: "b", files: { read: [], changed: [] }, tools: [] });
+		const big = Array.from({ length: 400 }, (_, i) => `line ${i} ${"y".repeat(30)}`).join("\n");
 		const messages = [
 			{ role: "compactionSummary", summary: note, tokensBefore: 8000, timestamp: 1 },
-			call("b1", "bash", { command: "npm run build" }),
-			result("b1", "bash", "y".repeat(5000)),
+			{
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "r1", name: "read", arguments: { path: "small.ts" } },
+					{ type: "toolCall", id: "b1", name: "bash", arguments: { command: "npm run build" } },
+				],
+			},
+			result("r1", "read", "export const x = 1;"),
+			result("b1", "bash", big),
 		];
 		const [h] = pi.handlers.get("context") ?? [];
 		const r = (await h?.({ messages }, ctx)) as { messages: Msg[] };
-		const text = (r.messages[2]?.content as { text: string }[] | undefined)?.[0]?.text ?? "";
+		const textAt = (i: number) => (r.messages[i]?.content as { text: string }[] | undefined)?.[0]?.text ?? "";
+		// The small result stays whole; the large one keeps its start, within the budget.
+		expect(textAt(2)).toBe("export const x = 1;");
+		const text = textAt(3);
 		const saved = join(dir, "s1", "b1.full.txt");
-		expect(text).toContain("This bash output was moved out of context at the handoff");
+		expect(text.startsWith("line 0 ")).toBe(true);
+		expect(text).toMatch(/\[Cut at the handoff to save context: showing lines 1-\d+ of 400\./);
 		expect(text).toContain(saved);
-		expect(readFileSync(saved, "utf8")).toBe("y".repeat(5000));
+		expect(text.length).toBeLessThan(4200);
+		expect(readFileSync(saved, "utf8")).toBe(big);
 
-		// Small results, and summaries that are not handoffs, are left alone.
+		// Results within the budget, and summaries that are not handoffs, are left alone.
 		expect(
 			await h?.({ messages: [messages[0], messages[1], result("b1", "bash", "small")] }, ctx),
 		).toBeUndefined();
 		expect(
 			await h?.(
-				{ messages: [{ role: "compactionSummary", summary: "## Goal" }, messages[1], messages[2]] },
+				{
+					messages: [
+						{ role: "compactionSummary", summary: "## Goal" },
+						messages[1],
+						messages[2],
+						messages[3],
+					],
+				},
 				ctx,
 			),
 		).toBeUndefined();
 		expect(existsSync(join(dir, "s1"))).toBe(true);
+	});
+
+	it("splits the budget fairly", () => {
+		expect(fairShares([10, 500, 1000], 600)).toEqual([10, 295, 295]);
+		expect(fairShares([10, 20], 600)).toEqual([10, 20]);
+		expect(fairShares([], 600)).toEqual([]);
 	});
 
 	it("can be switched off", () => {

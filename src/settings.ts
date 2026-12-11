@@ -48,7 +48,7 @@ export interface HandoffSettings {
 	threshold: number;
 	/** The handoff note may use at most this fraction of the window. */
 	noteFraction: number;
-	/** Tool results kept after a handoff are moved out of context when they pass this fraction of the window. */
+	/** Tool results kept after a handoff (the model has not read them yet) share this fraction of the window; larger ones are cut. */
 	keptFraction: number;
 	/** Stop the turn after this many handoffs without new user input. */
 	maxPerPrompt: number;
@@ -126,7 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		enabled: true,
 		threshold: 0.75,
 		noteFraction: 0.1,
-		keptFraction: 0.05,
+		keptFraction: 0.1,
 		maxPerPrompt: 3,
 	},
 	masking: {

@@ -160,8 +160,34 @@ describe("anchor hook and plan tool", () => {
 		})) as {
 			content: { text: string }[];
 		};
-		expect(r.content[0]?.text).toBe("Plan saved (1/2 done).");
+		expect(r.content[0]?.text).toBe("Plan saved (1/2 done). Next: b");
 		await expect(tool?.execute?.("id", { steps: [] })).rejects.toThrow();
+	});
+
+	it("nudges a repeated plan and refuses a long run of plan calls", async () => {
+		const pi = fakePi();
+		registerAnchor(pi.api, DEFAULT_SETTINGS);
+		const tool = pi.tools.get("plan");
+		const steps = [
+			{ text: "a", status: "doing" },
+			{ text: "b", status: "todo" },
+		];
+		const run = async () =>
+			((await tool?.execute?.("id", { steps })) as { content: { text: string }[] } | undefined)?.content[0]
+				?.text;
+		expect(await run()).toBe("Plan saved (0/2 done). Next: a");
+		expect(await run()).toContain("Plan unchanged (0/2 done). Do not call plan again");
+		expect(await run()).toContain("Plan unchanged");
+		await expect(run()).rejects.toThrow(/Not saved: plan was called 4 times in a row/);
+		// Any other tool resets the run.
+		await pi.emit("tool_execution_end", { toolName: "read" });
+		expect(await run()).toContain("Plan unchanged");
+		// So does a new prompt.
+		await run();
+		await run();
+		await expect(run()).rejects.toThrow();
+		await pi.emit("before_agent_start", {});
+		expect(await run()).toContain("Plan unchanged");
 	});
 
 	it("can run without the plan tool, or not at all", async () => {

@@ -18,16 +18,20 @@ import type { EventBus } from "../events.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import {
 	buildNote,
+	cleanBody,
 	clipTranscript,
 	filesTouched,
 	isHandoff,
 	latestPlanIn,
 	latestRequest,
+	mayHaveChanged,
 	NOTE_SYSTEM_PROMPT,
 	notePlan,
 	noteTask,
+	pendingCalls,
 	summaryText,
 	toolsInUse,
+	withoutPending,
 } from "./note.ts";
 
 export interface WriteRequest {
@@ -155,11 +159,13 @@ export function registerHandoff(
 		const plan = latestPlanIn(messages) ?? (previous && isHandoff(previous) ? notePlan(previous) : undefined);
 		const tools = toolsInUse(messages, allowed, pi.getAllTools());
 		const files = filesTouched(messages);
+		const pending = pendingCalls(messages);
 		const parts = {
 			task: task ? clip(task, charsFor(noteTokens * 0.3)) : undefined,
 			plan,
 			files,
 			tools,
+			pending,
 		};
 		const count = counterFor(ctx);
 		const tokensOf = async (text: string) => (await count(text)) ?? Math.ceil(text.length / 4);
@@ -168,7 +174,9 @@ export function registerHandoff(
 		const harnessTokens = await tokensOf(buildNote({ ...parts, body: "" }));
 		const bodyTokens = Math.max(200, noteTokens - harnessTokens);
 
-		let transcript = serializeConversation(convertToLlm(messages as never));
+		// Results the model has not read stay in context after the note, so the writer does not see
+		// them and cannot draw conclusions the model never drew.
+		let transcript = serializeConversation(convertToLlm(withoutPending(messages) as never));
 		if (previous) transcript = `[Earlier handoff note]:\n${previous}\n\n${transcript}`;
 		// Leave room in the window for the note and the instructions.
 		const inputTokens = Math.floor(window * 0.6);
@@ -178,6 +186,15 @@ export function registerHandoff(
 		const focus = event.customInstructions
 			? `\n\nThe user asked the note to focus on: ${event.customInstructions}`
 			: "";
+		const about = [
+			parts.task ? `The user's task, for reference:\n<task>\n${parts.task}\n</task>` : "",
+			`Files the assistant changed with edit or write: ${files.changed.length ? files.changed.join(", ") : "none"}.`,
+			pending.length
+				? `The assistant's last tool calls (${pending.join(", ")}) have results it has not read yet. They stay in context after the note, so do not describe them or guess what they say.`
+				: "",
+		]
+			.filter(Boolean)
+			.join("\n\n");
 
 		let body = FALLBACK_BODY;
 		let usage: unknown;
@@ -186,15 +203,18 @@ export function registerHandoff(
 			const r = await write(
 				{
 					system: NOTE_SYSTEM_PROMPT,
-					user: `<conversation>\n${transcript}\n</conversation>${focus}\n\nWrite the handoff note sections now.`,
+					user: `<conversation>\n${transcript}\n</conversation>\n\n${about}${focus}\n\nWrite the four sections for the conversation above.`,
 					maxTokens: bodyTokens,
 					signal: event.signal,
 				},
 				ctx,
 			);
-			body = r.text;
+			const cleaned = cleanBody(r.text, { noChanges: !mayHaveChanged(withoutPending(messages)) });
+			if (cleaned) {
+				body = cleaned;
+				modelWritten = true;
+			}
 			usage = r.usage;
-			modelWritten = true;
 		} catch {
 			if (event.signal.aborted) return { cancel: true };
 		}
@@ -229,8 +249,9 @@ export function registerHandoff(
 		};
 	});
 
-	// After a handoff, large tool results kept with the last reply move out of context, so the
-	// context right after a handoff stays small. The note writer saw them.
+	// After a handoff, the tool results kept with the last reply have not been read by the model.
+	// They stay in context, cut to a shared budget so the first request after a handoff stays small:
+	// small results stay whole, large ones keep their start and point to the full output on disk.
 	pi.on("context", (event, ctx) => {
 		const msgs = event.messages as unknown as Msg[];
 		let at = -1;
@@ -244,22 +265,21 @@ export function registerHandoff(
 		if (at < 0 || msgs[at + 1]?.role !== "assistant") return undefined;
 		let end = at + 2;
 		while (msgs[end]?.role === "toolResult") end++;
-		const kept = msgs.slice(at + 2, end);
-		const textOf = (m: Msg) =>
-			Array.isArray(m.content)
-				? (m.content as { type?: string; text?: string }[])
-						.filter((p) => p.type === "text")
-						.map((p) => p.text ?? "")
-						.join("\n")
-				: String(m.content ?? "");
-		const total = kept.reduce((n, m) => n + textOf(m).length, 0);
+		const texts = msgs.slice(at + 2, end).map(textOf);
 		const limit = charsFor(windowFor(settings, ctx.model) * cfg.keptFraction);
-		if (total <= limit) return undefined;
+		const shares = fairShares(
+			texts.map((t) => t.length),
+			limit,
+		);
+		if (shares.every((n, k) => n >= (texts[k]?.length ?? 0))) return undefined;
 
 		const out = [...msgs];
-		for (let i = at + 2; i < end; i++) {
+		for (let k = 0; k < texts.length; k++) {
+			const text = texts[k] ?? "";
+			const share = shares[k] ?? 0;
+			if (text.length <= share) continue;
+			const i = at + 2 + k;
 			const m = msgs[i] as Msg;
-			const text = textOf(m);
 			let saved: string | undefined;
 			try {
 				const dir = join(
@@ -274,19 +294,59 @@ export function registerHandoff(
 			} catch {
 				saved = undefined;
 			}
+			const total = text.split("\n").length;
+			// Leave room for the line that says where the rest is.
+			const room = Math.max(0, share - 260);
+			let head = text.slice(0, room);
+			const cut = head.lastIndexOf("\n");
+			if (cut > room / 2) head = head.slice(0, cut);
+			const shown = head ? head.split("\n").length : 0;
 			const where = saved
-				? ` Full output (${text.split("\n").length} lines) saved to ${saved}; read it if you need the details.`
+				? ` The full output is saved to ${saved}; read it with an offset to see the rest.`
 				: "";
 			out[i] = {
 				...m,
 				content: [
 					{
 						type: "text",
-						text: `[This ${m.toolName ?? "tool"} output was moved out of context at the handoff; the note above records what mattered.${where}]`,
+						text: `${head}\n[Cut at the handoff to save context: showing lines 1-${shown} of ${total}.${where}]`,
 					},
 				],
 			};
 		}
 		return { messages: out as never };
 	});
+}
+
+function textOf(m: Msg): string {
+	return Array.isArray(m.content)
+		? (m.content as { type?: string; text?: string }[])
+				.filter((p) => p.type === "text")
+				.map((p) => p.text ?? "")
+				.join("\n")
+		: String(m.content ?? "");
+}
+
+/**
+ * Splits a budget across items: items under an equal share keep their whole size, and what they
+ * leave is shared among the larger ones.
+ */
+export function fairShares(sizes: readonly number[], budget: number): number[] {
+	const shares = sizes.map(() => 0);
+	let left = Math.max(0, budget);
+	let open = sizes.map((_, k) => k);
+	while (open.length > 0) {
+		const each = Math.floor(left / open.length);
+		const small = open.filter((k) => (sizes[k] ?? 0) <= each);
+		if (small.length === 0) {
+			for (const k of open) shares[k] = each;
+			break;
+		}
+		for (const k of small) {
+			shares[k] = sizes[k] ?? 0;
+			left -= sizes[k] ?? 0;
+		}
+		open = open.filter((k) => !small.includes(k));
+	}
+	return shares;
 }
