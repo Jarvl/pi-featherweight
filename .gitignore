@@ -3,3 +3,4 @@ coverage/
 *.log
 bench/results/
 bench/models.json
+bench/swe/data/

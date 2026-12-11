@@ -241,12 +241,17 @@ function stat(xs: (number | undefined)[], digits = 0): string {
  * A Markdown summary: one row per model, setup and task, then one per model and setup over
  * all tasks. Numbers are medians with the range in brackets.
  */
-export function summarize(results: readonly RunResult[]): string {
+export function summarize(
+	results: readonly RunResult[],
+	options: { perTask?: boolean; allLabel?: string } = {},
+): string {
+	const perTask = options.perTask ?? true;
+	const allLabel = options.allLabel ?? "(all tasks)";
 	const groups = new Map<string, RunResult[]>();
 	const add = (key: string, r: RunResult) => groups.set(key, [...(groups.get(key) ?? []), r]);
 	for (const r of results) {
-		add(`${r.model}\t${r.setup}\t${r.task}`, r);
-		add(`${r.model}\t${r.setup}\t(all tasks)`, r);
+		if (perTask) add(`${r.model}\t${r.setup}\t${r.task}`, r);
+		add(`${r.model}\t${r.setup}\t${allLabel}`, r);
 	}
 	const head =
 		"| model | setup | task | pass | wall s | calls | prompt tokens | peak prompt | output tokens | cache hit | prompt tok/s | gen tok/s | tool errors | compactions | out of scope |";
@@ -254,7 +259,7 @@ export function summarize(results: readonly RunResult[]): string {
 	const keys = [...groups.keys()].sort((a, b) => {
 		const [ma, sa, ta] = a.split("\t");
 		const [mb, sb, tb] = b.split("\t");
-		const all = (t?: string) => (t === "(all tasks)" ? 1 : 0);
+		const all = (t?: string) => (t === allLabel ? 1 : 0);
 		return (
 			(ma ?? "").localeCompare(mb ?? "") ||
 			all(ta) - all(tb) ||

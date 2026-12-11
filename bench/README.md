@@ -66,3 +66,26 @@ For a remote model these include the network, so the summary flags them as not c
 The first eight are small everyday tasks, where featherweight mostly shows its overhead. The last three need a lot of reading, which is where its context handling should matter.
 
 Each task lives in `tasks/<id>/`: `task.json` (prompt, allowed files, checks), `repo/` (the starting files), and optionally `gen.ts` (writes large generated files), `hidden/` (tests copied in after the run) and `solution/` (the reference solution for `--self-test`; tasks with generated files use `solutionEdits` in `task.json` instead). To add your own task, add a folder in the same shape.
+
+## SWE-bench
+
+`bench/swe.ts` runs [SWE-bench Verified Mini](https://github.com/mariushobbhahn/SWEBench-verified-mini): 50 real GitHub issues from django and sphinx, chosen to track the full 500-task Verified set. Each run starts the task's official Docker image, runs pi inside it (stock or featherweight, with the same flags as above), and saves everything pi changed as a patch. The official SWE-bench grader (swebench 5.0.2) then applies each patch to a fresh copy of the image and runs the task's hidden tests: a run passes when the grader marks it resolved.
+
+It needs Linux with Docker; on Windows, run it in WSL with Docker Desktop's WSL integration on, plus Node 22.19+, git, curl, xz-utils and python3-venv in WSL. The images take about 5 GB for all 50 tasks.
+
+```sh
+node bench/swe.ts fetch                        # task files, and pulls the images of the first --limit (20) tasks
+node bench/swe.ts setup --agent-dir /mnt/c/Users/<you>/.pi/agent
+export LLAMA_API_KEY=...  STUDIO_API_KEY=...   # whatever your models.json reads
+node bench/swe.ts check                        # each model answers from inside a task container
+node bench/swe.ts run --limit 20               # 3 models x 2 setups x 20 tasks x 3 runs; resumable
+node bench/swe.ts grade                        # official grader, then bench/results/swe/summary.md
+node bench/swe.ts run --limit 50               # later: adds the other 30 tasks
+```
+
+- **setup** builds `bench/swe/data/bundle`, mounted read-only into every container: Linux Node (the version running the script), pi (`--pi-version`, default 1.9.1), this checkout's featherweight, and your pi `models.json` and `settings.json` (installed packages left out) and featherweight settings. It also makes a Python venv with the grader. No `auth.json` is copied: API keys are passed into the container from your shell by name (`docker exec -e NAME`), for `LLAMA_API_KEY` and every `$NAME` your models.json uses, so they never touch disk or a command line.
+- The llama.cpp provider is pointed at `--llama-url` (default `http://host.docker.internal:9931`). Other providers use their models.json `baseUrl` as is, so a remote server must be reachable from inside a container; `check` tells you.
+- Before pi starts, the repository's git history is replaced with a single commit of the base state (the images hold the later history, fixes included).
+- Tasks run in a fixed order where django and sphinx take turns, so the first 20 are 10 of each. `--tasks id,id` picks tasks.
+- Options as for `run.ts`: `--models`, `--only-models`, `--setups`, `--runs` (3), `--timeout` (1200 s per run; the patch so far is still graded), `--window`, `--serial`, `--plan`, `--keep` (keeps containers), `--out` (`bench/results/swe`). `grade` takes `--workers` (2) and `--python`.
+- Results: `results.jsonl` (one line per run, the same measures as above plus patch size and any test files touched), `preds/` (one predictions file per model, setup and run, in the grader's format), `grader/` (the grader's logs and reports) and `summary.md`.
