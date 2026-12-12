@@ -7,7 +7,8 @@
  * makes an HTTP call or calls a model.
  *
  * A scenario reads only what crosses the extension's interface: the Request the model receives on
- * each Turn, the Telemetry records, and the Saved outputs on disk. See
+ * each Turn, the Telemetry records, and the Saved outputs on disk. It may also look at what its own
+ * fakes and files saw: which Completion checks ran, and the files in the working directory. See
  * docs/adr/0001-scenario-tests-run-a-real-pi-session.md.
  */
 
@@ -34,10 +35,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { RunResult } from "../../src/gate/index.ts";
 import { createFeatherweight, type FeatherweightOptions } from "../../src/index.ts";
-import { defaultSettings, mergeSettings, type Settings } from "../../src/settings.ts";
+import { type DeepPartial, defaultSettings, mergeSettings, type Settings } from "../../src/settings.ts";
 import type { TelemetryRecord } from "../../src/telemetry/log.ts";
-
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
 /** One message of a Request, as the provider receives it. */
 export type RequestMessage = Parameters<FauxResponseFactory>[0]["messages"][number];
@@ -59,8 +58,6 @@ export interface ScenarioOptions {
 	tools?: ToolDefinition[];
 	/** The model's Window in tokens. */
 	window?: number;
-	/** Most tokens of one reply. */
-	maxTokens?: number;
 	/** Overrides of featherweight's default settings. Folders always stay inside the scenario. */
 	settings?: DeepPartial<Settings>;
 	/** pi's own settings (for example `compaction.reserveTokens`). */
@@ -82,12 +79,12 @@ export interface Scenario {
 	readonly checkRuns: string[];
 	/** Sends one Prompt and waits until the agent stops. */
 	prompt(text: string): Promise<void>;
-	/** Runs a manual compaction, as `/compact` does. */
-	compact(): Promise<void>;
 	/** Reads a file in the working directory. */
 	file(path: string): string;
 	/** Saved outputs on disk, as paths relative to the outputs folder mapped to their text. */
 	savedOutputs(): Record<string, string>;
+	/** The text of the Saved output file called `name`, in whichever session folder holds it. */
+	savedOutput(name: string): string | undefined;
 	/**
 	 * Ends the session as pi does on quit and returns the Telemetry records it wrote. Fails if any
 	 * extension handler threw or a scripted reply was left unused.
@@ -137,11 +134,12 @@ export function declaredTools(request: Request | undefined): string[] {
 }
 
 /** Messages of a Request that are not system messages. */
-export function turnsOf(request: Request): RequestMessage[] {
+export function messagesOf(request: Request): RequestMessage[] {
 	return request.messages.filter((m) => m.role !== "system");
 }
 
-function walk(dir: string, root = dir, out: Record<string, string> = {}): Record<string, string> {
+/** Every file under `dir`, as its path relative to `root` (with forward slashes) mapped to its text. */
+function readTree(dir: string, root = dir, out: Record<string, string> = {}): Record<string, string> {
 	let names: string[];
 	try {
 		names = readdirSync(dir).sort();
@@ -153,7 +151,7 @@ function walk(dir: string, root = dir, out: Record<string, string> = {}): Record
 		try {
 			out[relative(root, path).replaceAll("\\", "/")] = readFileSync(path, "utf8");
 		} catch {
-			walk(path, root, out);
+			readTree(path, root, out);
 		}
 	}
 	return out;
@@ -190,7 +188,7 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 	};
 
 	const faux = fauxProvider({
-		models: [{ id: "faux-1", contextWindow: options.window ?? 32768, maxTokens: options.maxTokens ?? 4096 }],
+		models: [{ id: "faux-1", contextWindow: options.window ?? 32768 }],
 	});
 	const requests: Request[] = [];
 	faux.setResponses(
@@ -226,7 +224,7 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 					// The working tree's fingerprint is its files' text; no git, no shell.
 					fingerprint: async (dir) =>
 						createHash("sha1")
-							.update(JSON.stringify(walk(dir)))
+							.update(JSON.stringify(readTree(dir)))
 							.digest("hex"),
 					counter: () => async (text) => Math.ceil(text.length / 4),
 					writeNote:
@@ -274,17 +272,16 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 			await session.prompt(text);
 			await session.waitForIdle();
 		},
-		async compact() {
-			await session.compact();
-		},
 		file: (path) => readFileSync(join(cwd, path), "utf8"),
-		savedOutputs: () => walk(settings.masking.outputsDir),
+		savedOutputs: () => readTree(settings.masking.outputsDir),
+		savedOutput: (name) =>
+			Object.entries(readTree(settings.masking.outputsDir)).find(([path]) => path.endsWith(`/${name}`))?.[1],
 		async end() {
 			await close();
 			if (errors.length) throw new Error(`Extension errors:\n${errors.join("\n")}`);
 			const unused = faux.getPendingResponseCount();
 			if (unused) throw new Error(`${unused} scripted repl${unused === 1 ? "y was" : "ies were"} not used`);
-			return Object.values(walk(settings.telemetry.dir))
+			return Object.values(readTree(settings.telemetry.dir))
 				.join("\n")
 				.split("\n")
 				.filter((line) => line.trim())

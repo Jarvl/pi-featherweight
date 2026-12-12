@@ -1,6 +1,7 @@
 /**
  * Scenarios for features that share one pi event. Each runs the whole extension in a real pi
- * session (see scenario.ts) and reads only Requests, Telemetry records and Saved outputs.
+ * session (see scenario.ts) and reads Requests, Telemetry records and Saved outputs, plus the
+ * working directory's files and the Completion checks its fake runner was asked to run.
  */
 
 import { Type } from "typebox";
@@ -10,12 +11,12 @@ import {
 	callTool,
 	cleanUpScenarios,
 	declaredTools,
+	messagesOf,
 	type Request,
 	reply,
 	resultText,
 	startScenario,
 	textOf,
-	turnsOf,
 } from "./scenario.ts";
 
 afterEach(cleanUpScenarios);
@@ -53,7 +54,7 @@ describe("tool_result: repair, then caps", () => {
 		expect(result).toContain("[Output truncated to save context");
 		expect(result.length).toBeLessThan(4800 + 600);
 
-		const saved = Object.entries(s.savedOutputs()).find(([path]) => path.endsWith("/w1.full.txt"))?.[1] ?? "";
+		const saved = s.savedOutput("w1.full.txt") ?? "";
 		expect(saved).toContain(warning);
 		expect(saved).toContain(long("b"));
 		expect(saved.length).toBeGreaterThan(result.length);
@@ -64,24 +65,24 @@ describe("tool_result: repair, then caps", () => {
 
 describe("tool_call: the loop guard, then repair", () => {
 	test("repeats of an edit that repair rewrites count as the same call", async () => {
-		// Under-indented oldText: repair matches it to the file and re-indents it, every time.
+		// The model sends the same under-indented edit each time. Repair matches it to the file and
+		// re-indents it, and each edit removes one level of nesting, so the rewritten arguments
+		// differ from call to call while the model's own arguments do not.
 		const edit = () =>
 			callTool("edit", {
 				path: "a.py",
-				edits: [{ oldText: "if True:\n    pass", newText: "if True:\n    pass\n    pass" }],
+				edits: [{ oldText: "if b:\n    if a:\n        pass", newText: "if a:\n    pass" }],
 			});
 		const s = await startScenario({
-			files: { "a.py": "def f():\n    if True:\n        pass\n    return 1\n" },
+			files: { "a.py": "def f():\n    if b:\n        if b:\n            if a:\n                pass\n" },
 			settings: { loopGuard: { stopAt: 3 } },
 			script: [edit(), edit(), edit()],
 		});
-		await s.prompt("Add a pass.");
+		await s.prompt("Remove the wrappers.");
 
-		// The third call is stopped before it runs, and the run ends there.
+		// The third call is stopped before it runs, and the Prompt ends there.
 		expect(s.requests).toHaveLength(3);
-		expect(s.file("a.py")).toBe(
-			"def f():\n    if True:\n        pass\n        pass\n        pass\n    return 1\n",
-		);
+		expect(s.file("a.py")).toBe("def f():\n    if a:\n        pass\n");
 		expect(actions(await s.end())).toEqual([
 			"repair:indent_fixed",
 			"repair:indent_fixed",
@@ -96,7 +97,7 @@ describe("context: Masking, the cut after a Handoff, then the Anchor", () => {
 		for (let i = 1; i <= 11; i++) files[`f${i}.txt`] = lines(60, `f${i}`);
 		const script = [];
 		// Reads fill the Window until Masking starts; writes carry large arguments Masking cannot
-		// remove, so the Transcript reaches the Handoff threshold; then more reads bring the Anchor back.
+		// remove, so the Transcript reaches the Handoff threshold; more reads after it start Masking again.
 		for (let i = 1; i <= 5; i++) script.push(callTool("read", { path: `f${i}.txt` }, `r${i}`));
 		for (let i = 1; i <= 4; i++)
 			script.push(callTool("write", { path: `w${i}.txt`, content: lines(155, `w${i}`) }, `w${i}`));
@@ -113,7 +114,8 @@ describe("context: Masking, the cut after a Handoff, then the Anchor", () => {
 		});
 		await s.prompt("Read the files then write the reports.");
 		const requests = s.requests;
-		const saved = s.savedOutputs();
+		const savedNames = Object.keys(s.savedOutputs()).map((path) => path.split("/").at(-1));
+		const savedBig = s.savedOutput("big.full.txt");
 		const records = await s.end();
 
 		// Which Requests a Masking batch or a Handoff was recorded for: the record comes before the
@@ -142,16 +144,20 @@ describe("context: Masking, the cut after a Handoff, then the Anchor", () => {
 			const now = sent(requests[i] as Request);
 			if (rewritten[i] === "handoff") continue;
 			if (rewritten[i] === "mask") {
-				// A Masking batch never touches the system message or the Task.
+				// A Masking batch replaces what older Turns hold, in place: it leaves the system message
+				// and the first message alone, and never drops or reorders a message.
 				expect(now.slice(0, 2), `Request ${i}`).toEqual(before.slice(0, 2));
+				const shape = (messages: typeof now) =>
+					messages.map((m) => (m.role === "toolResult" ? `result:${m.toolCallId}` : m.role));
+				expect(shape(now).slice(0, before.length), `Request ${i}`).toEqual(shape(before));
 				continue;
 			}
 			expect(now.slice(0, before.length), `Request ${i} extends Request ${i - 1}`).toEqual(before);
 		}
 
-		// The Handoff's Request: the note, the last reply, and its unread result cut to its Budget
+		// The Handoff's Request: the Handoff note, the last reply, and its unread result cut to its Budget
 		// with the Anchor after it.
-		const handoff = turnsOf(requests[handoffAt] as Request);
+		const handoff = messagesOf(requests[handoffAt] as Request);
 		expect(handoff.map((m) => m.role)).toEqual(["user", "assistant", "toolResult"]);
 		expect(textOf(handoff[0])).toContain("<handoff>");
 		const kept = textOf(handoff[2]);
@@ -159,16 +165,13 @@ describe("context: Masking, the cut after a Handoff, then the Anchor", () => {
 		expect(kept).not.toContain("big line 150 ");
 		expect(kept).toContain("[Cut at the handoff to save context");
 		expect(kept.trimEnd().endsWith("</task_anchor>")).toBe(true);
-		expect(Object.entries(saved).find(([path]) => path.endsWith("/big.full.txt"))?.[1]).toContain(
-			"big line 150 ",
-		);
+		expect(savedBig).toContain("big line 150 ");
 
 		// Every Placeholder in the last Request points to a Saved output that exists.
-		const placeholders = turnsOf(requests.at(-1) as Request)
+		const placeholders = messagesOf(requests.at(-1) as Request)
 			.map((m) => /Full text saved to (.+?); read that file/.exec(textOf(m))?.[1])
 			.filter((path) => path !== undefined);
 		expect(placeholders.length).toBeGreaterThan(0);
-		const savedNames = Object.keys(saved).map((path) => path.split("/").at(-1));
 		for (const path of placeholders) expect(savedNames).toContain(path.split(/[\\/]/).at(-1));
 	});
 });
@@ -222,14 +225,14 @@ describe("turn_end: idle unload, length recovery, then the Completion gate", () 
 		// Prompt. The Completion gate has only taken its baseline.
 		expect(declaredTools(beforeCutOff)).toContain("widget_lookup");
 		expect(declaredTools(afterCutOff)).not.toContain("widget_lookup");
-		const added = (r: Request | undefined, n: number) => turnsOf(r as Request).slice(n);
-		const cutOff = added(afterCutOff, turnsOf(beforeCutOff as Request).length);
+		const added = (r: Request | undefined, n: number) => messagesOf(r as Request).slice(n);
+		const cutOff = added(afterCutOff, messagesOf(beforeCutOff as Request).length);
 		expect(cutOff.map((m) => m.role)).toEqual(["assistant", "user"]);
 		expect(textOf(cutOff[1])).toMatch(/^\[Output limit\]/);
 		expect(checksBeforeFinalAnswer).toBe(1);
 
 		// The final answer: the Completion gate alone continues it, with one Send-back.
-		const final = added(afterFinalAnswer, turnsOf(afterCutOff as Request).length);
+		const final = added(afterFinalAnswer, messagesOf(afterCutOff as Request).length);
 		expect(final.map((m) => m.role)).toEqual(["assistant", "user"]);
 		expect(textOf(final[1])).toMatch(/^\[Completion check 1 of 3\]/);
 		expect(s.checkRuns).toEqual(["npm test", "npm test"]);

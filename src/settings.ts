@@ -272,7 +272,7 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 
 export const DEFAULT_SETTINGS: Settings = defaultSettings();
 
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
+export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
