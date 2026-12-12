@@ -43,10 +43,15 @@ import {
 import {
 	envNamesIn,
 	eventsToKeep,
+	GATEWAY,
+	GATEWAY_SCRIPT,
 	instanceFromTask,
 	lastStop,
 	patchStats,
+	planGateway,
+	pointAtGateway,
 	predictionName,
+	providerBaseUrls,
 	readInstanceReport,
 	rewriteLocalHosts,
 	type SweInstance,
@@ -87,7 +92,7 @@ const limit = Number(opt("limit", "20"));
 const runs = Number(opt("runs", "3"));
 const timeoutMs = Number(opt("timeout", "1200")) * 1000;
 const window = Number(opt("window", "65536"));
-const llamaUrl = opt("llama-url", "http://host.docker.internal:9931") as string;
+const NETWORK = "fw-swe-net";
 const serial = flag("serial");
 const keep = flag("keep");
 
@@ -303,27 +308,45 @@ function setup() {
 	const home = join(BUNDLE, "home", ".pi");
 	mkdirSync(join(home, "agent"), { recursive: true });
 	const envNames = new Set(["LLAMA_API_KEY"]);
+	const llamaUrl = rewriteLocalHosts(opt("llama-url", "http://host.docker.internal:9931") as string).text;
+	let endpoints: ReturnType<typeof planGateway> = [];
+	let modelsText: string | undefined;
 	if (existsSync(join(agentDir, "models.json"))) {
 		const raw = readFileSync(join(agentDir, "models.json"), "utf8");
 		for (const n of envNamesIn(raw)) envNames.add(n);
 		const { text, changed } = rewriteLocalHosts(raw);
 		if (changed.length)
-			console.log(
-				`models.json: URLs on ${changed.join(", ")} now point at host.docker.internal inside the containers.`,
-			);
+			console.log(`models.json: URLs on ${changed.join(", ")} are reached through host.docker.internal.`);
+		endpoints = planGateway([llamaUrl, ...providerBaseUrls(text)]);
+		modelsText = pointAtGateway(text, endpoints);
 		const models = JSON.parse(text) as { providers?: Record<string, { apiKey?: string }> };
 		for (const [name, p] of Object.entries(models.providers ?? {}))
 			if (p.apiKey && !p.apiKey.startsWith("$") && p.apiKey !== "local")
 				console.warn(
 					`! models.json has a literal API key for provider "${name}". It will be inside the bundle; prefer "$ENV_NAME".`,
 				);
-		writeFileSync(join(home, "agent", "models.json"), text);
 	}
+	if (!endpoints.length) endpoints = planGateway([llamaUrl]);
+	if (modelsText) writeFileSync(join(home, "agent", "models.json"), modelsText);
 	// pi's cache of the models each provider offers. Without it pi starts with no models.
 	if (existsSync(join(agentDir, "models-store.json")))
 		writeFileSync(
 			join(home, "agent", "models-store.json"),
-			rewriteLocalHosts(readFileSync(join(agentDir, "models-store.json"), "utf8")).text,
+			pointAtGateway(
+				rewriteLocalHosts(readFileSync(join(agentDir, "models-store.json"), "utf8")).text,
+				endpoints,
+			),
+		);
+	// Task containers sit on an internal Docker network with no way out. A gateway container,
+	// on that network and the normal one, forwards only to the model servers.
+	writeFileSync(join(BUNDLE, "gateway.json"), JSON.stringify(endpoints, null, 2));
+	writeFileSync(join(BUNDLE, "gateway.mjs"), GATEWAY_SCRIPT);
+	const llamaEndpoint = pointAtGateway(llamaUrl, endpoints);
+	writeFileSync(join(BUNDLE, "network.json"), JSON.stringify({ llamaBaseUrl: llamaEndpoint }));
+	for (const e of endpoints) console.log(`Gateway port ${e.port} -> ${e.host}:${e.targetPort}`);
+	if (endpoints.some((e) => e.targetPort === 443))
+		console.warn(
+			"! An https model server goes through the gateway as plain TCP; its certificate won't match the gateway's name.",
 		);
 	if (existsSync(join(agentDir, "settings.json"))) {
 		const settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")) as Record<
@@ -370,6 +393,104 @@ function envNames(): string[] {
 const PATH_IN =
 	"/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/bin:/fwb/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+function network(): { llamaBaseUrl: string } {
+	const file = join(BUNDLE, "network.json");
+	if (!existsSync(file)) {
+		console.error("The bundle predates network isolation. Run setup again.");
+		process.exit(1);
+	}
+	return JSON.parse(readFileSync(file, "utf8")) as { llamaBaseUrl: string };
+}
+
+/** Creates the internal task network if needed, and (re)starts the gateway with the bundle's map. */
+async function startGateway(image: string): Promise<void> {
+	network();
+	const exists = await run("docker", ["network", "inspect", NETWORK]);
+	if (exists.code !== 0) {
+		const r = await run("docker", ["network", "create", "--internal", NETWORK]);
+		if (r.code !== 0) throw new Error(`could not create the task network: ${r.stderr.trim()}`);
+	}
+	await run("docker", ["rm", "-f", GATEWAY]);
+	const r = await run("docker", [
+		"run",
+		"-d",
+		"--name",
+		GATEWAY,
+		"--add-host",
+		"host.docker.internal:host-gateway",
+		"-v",
+		`${BUNDLE}:/fwb:ro`,
+		"--entrypoint",
+		"/fwb/node/bin/node",
+		image,
+		"/fwb/gateway.mjs",
+	]);
+	if (r.code !== 0) throw new Error(`could not start the gateway: ${r.stderr.trim()}`);
+	const c = await run("docker", ["network", "connect", "--alias", GATEWAY, NETWORK, GATEWAY]);
+	if (c.code !== 0) throw new Error(`could not attach the gateway: ${c.stderr.trim()}`);
+	await new Promise((ok) => setTimeout(ok, 1000));
+}
+
+/**
+ * Checks from inside a task container that the internet is out of reach and the gateway is not.
+ * Returns what leaked (empty when isolated) and whether the gateway answered.
+ */
+async function isolation(
+	container: string,
+	withPip = false,
+): Promise<{ leaks: string[]; gateway: boolean; host: boolean }> {
+	const endpoints = JSON.parse(readFileSync(join(BUNDLE, "gateway.json"), "utf8")) as { port: number }[];
+	const script = [
+		"import socket, sys, urllib.request",
+		"leaks = []",
+		"for url in ['https://pypi.org/simple/', 'http://example.com/', 'https://github.com/']:",
+		"    try:",
+		"        urllib.request.urlopen(url, timeout=8); leaks.append(url)",
+		"    except Exception:",
+		"        pass",
+		"for host, port in [('1.1.1.1', 443), ('8.8.8.8', 53)]:",
+		"    try:",
+		"        socket.create_connection((host, port), timeout=5).close(); leaks.append('%s:%d' % (host, port))",
+		"    except Exception:",
+		"        pass",
+		"try:",
+		"    socket.create_connection(('host.docker.internal', 9931), timeout=5).close(); print('HOST REACHABLE')",
+		"except Exception:",
+		"    pass",
+		"try:",
+		`    socket.create_connection(('${GATEWAY}', ${endpoints[0]?.port ?? 20001}), timeout=5).close(); print('GATEWAY OK')`,
+		"except Exception as e:",
+		"    print('GATEWAY FAIL', e)",
+		"print('LEAKS', ' '.join(leaks))",
+	].join("\n");
+	const r = await run("docker", ["exec", container, "python", "-c", script], 120_000);
+	const leaks = (/^LEAKS ?(.*)$/m.exec(r.stdout)?.[1] ?? "unknown").split(" ").filter(Boolean);
+	if (withPip) {
+		const pip = await run(
+			"docker",
+			[
+				"exec",
+				container,
+				"python",
+				"-m",
+				"pip",
+				"download",
+				"--no-deps",
+				"--timeout",
+				"5",
+				"--retries",
+				"0",
+				"-d",
+				"/tmp/pipcheck",
+				"six",
+			],
+			120_000,
+		);
+		if (pip.code === 0) leaks.push("pip download");
+	}
+	return { leaks, gateway: /GATEWAY OK/.test(r.stdout), host: /HOST REACHABLE/.test(r.stdout) };
+}
+
 /** Starts a task container with the bundle mounted, a clean git history and pi's settings. */
 async function startContainer(inst: SweInstance): Promise<string> {
 	const name = `fw-swe-${inst.instance_id.replace(/[^\w.-]/g, "-")}-${Date.now().toString(36)}`;
@@ -378,8 +499,8 @@ async function startContainer(inst: SweInstance): Promise<string> {
 		"-d",
 		"--name",
 		name,
-		"--add-host",
-		"host.docker.internal:host-gateway",
+		"--network",
+		NETWORK,
 		"-v",
 		`${BUNDLE}:/fwb:ro`,
 		"--entrypoint",
@@ -429,7 +550,7 @@ function piArgs(model: ModelSpec, setup: string, prompt: string): string[] {
 
 /** `docker exec` into the container with the model environment. Keys go by name only. */
 function execArgs(container: string, rest: string[]): string[] {
-	const env = ["-e", "HOME=/root", "-e", `PATH=${PATH_IN}`, "-e", `LLAMA_BASE_URL=${llamaUrl}`];
+	const env = ["-e", "HOME=/root", "-e", `PATH=${PATH_IN}`, "-e", `LLAMA_BASE_URL=${network().llamaBaseUrl}`];
 	for (const n of envNames()) if (process.env[n] !== undefined) env.push("-e", n);
 	return ["exec", "-w", "/testbed", ...env, container, ...rest];
 }
@@ -502,9 +623,20 @@ async function check() {
 	const inst = loadInstances()[0] as SweInstance;
 	envNames();
 	console.log(`Checking each model from inside ${inst.image} ...`);
+	await startGateway(inst.image);
 	const c = await startContainer(inst);
 	let ok = true;
 	try {
+		const iso = await isolation(c, true);
+		ok &&= iso.leaks.length === 0 && iso.gateway;
+		console.log(
+			`${iso.leaks.length === 0 ? "ok  " : "FAIL"} internet blocked${iso.leaks.length ? `: reached ${iso.leaks.join(", ")}` : " (pypi, github, example.com, raw IPs, pip download)"}`,
+		);
+		console.log(`${iso.gateway ? "ok  " : "FAIL"} gateway reachable`);
+		if (iso.host)
+			console.log(
+				"note host.docker.internal is reachable directly (this machine's own services, not the internet)",
+			);
 		const py = await run("docker", execArgs(c, ["python", "--version"]));
 		console.log(`python in the container: ${(py.stdout + py.stderr).trim()}`);
 		const log = await run("docker", execArgs(c, ["git", "log", "--oneline"]));
@@ -573,6 +705,20 @@ async function runAll() {
 		runs,
 	);
 	const todo = planned.filter((r) => !done.has(runKey(r)));
+	if (todo.length > 0 && !flag("plan")) {
+		// No run starts unless a task container really cannot reach the internet.
+		const first = byId.get(todo[0]?.task as string) as SweInstance;
+		await startGateway(first.image);
+		const probe = await startContainer(first);
+		const iso = await isolation(probe).finally(() => run("docker", ["rm", "-f", probe]));
+		if (iso.leaks.length > 0 || !iso.gateway) {
+			console.error(
+				`Stopping: ${iso.leaks.length ? `a task container reached ${iso.leaks.join(", ")}` : "the gateway to the model servers did not answer"}. Run check for details.`,
+			);
+			process.exit(1);
+		}
+		console.log("Task containers can reach only the model servers.");
+	}
 	console.log(
 		`${models.length} models x ${setups.length} setups x ${instances.length} tasks x ${runs} runs = ${planned.length} runs, ${todo.length} to do. Results: ${resultsFile}`,
 	);

@@ -3,12 +3,16 @@ import { describe, expect, it } from "vitest";
 import {
 	envNamesIn,
 	eventsToKeep,
+	GATEWAY_SCRIPT,
 	imageFor,
 	instanceFromTask,
 	lastStop,
 	parseFlatYaml,
 	patchStats,
+	planGateway,
+	pointAtGateway,
 	predictionName,
+	providerBaseUrls,
 	readInstanceReport,
 	rewriteLocalHosts,
 	type SweResult,
@@ -243,5 +247,45 @@ describe("SWE-bench setup and debugging", () => {
 		]);
 		expect(lastStop(events)).toEqual({ stopReason: "error", error: "fetch failed" });
 		expect(lastStop([])).toEqual({});
+	});
+});
+
+describe("SWE-bench network isolation", () => {
+	const models = JSON.stringify({
+		$schema: "https://example.com/models.schema.json",
+		providers: {
+			studio: { baseUrl: "http://studio.tail1234.ts.net:18095/v1" },
+			local: { baseUrl: "http://host.docker.internal:9951/v1" },
+			again: { baseUrl: "http://host.docker.internal:9951/other" },
+			bad: { baseUrl: 42 },
+		},
+	});
+
+	it("gives each model server its own gateway port, and only model servers", () => {
+		const urls = ["http://host.docker.internal:9931", ...providerBaseUrls(models)];
+		const e = planGateway(urls);
+		expect(e).toEqual([
+			{ port: 20001, host: "host.docker.internal", targetPort: 9931 },
+			{ port: 20002, host: "studio.tail1234.ts.net", targetPort: 18095 },
+			{ port: 20003, host: "host.docker.internal", targetPort: 9951 },
+		]);
+		expect(planGateway(["https://api.example.com/v1"])).toEqual([
+			{ port: 20001, host: "api.example.com", targetPort: 443 },
+		]);
+	});
+
+	it("points model URLs at the gateway and leaves every other URL alone", () => {
+		const e = planGateway(["http://host.docker.internal:9931", ...providerBaseUrls(models)]);
+		const out = JSON.parse(pointAtGateway(models, e));
+		expect(out.providers.studio.baseUrl).toBe("http://fw-swe-gw:20002/v1");
+		expect(out.providers.local.baseUrl).toBe("http://fw-swe-gw:20003/v1");
+		expect(out.providers.again.baseUrl).toBe("http://fw-swe-gw:20003/other");
+		expect(out.$schema).toBe("https://example.com/models.schema.json");
+		expect(pointAtGateway("http://host.docker.internal:9931", e)).toBe("http://fw-swe-gw:20001");
+	});
+
+	it("ships a gateway script that only forwards the planned ports", () => {
+		expect(GATEWAY_SCRIPT).toContain('readFileSync("/fwb/gateway.json"');
+		expect(GATEWAY_SCRIPT).toContain("net.connect(e.targetPort, e.host)");
 	});
 });
