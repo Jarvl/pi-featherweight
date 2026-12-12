@@ -148,6 +148,25 @@ describe("indentation repair", () => {
 		expect(r?.newText).toBe("    x = load()\n    if x:\n        return compute(x)");
 	});
 
+	it("keeps the nesting when the old text is one indentation too deep", () => {
+		const py = "x = load()\nreturn compute(x)\n";
+		const r = repairIndentation(py, {
+			oldText: "    x = load()\n    return compute(x)",
+			newText: "    x = load()\n    if x:\n        return compute(x)",
+		});
+		expect(r?.newText).toBe("x = load()\nif x:\n    return compute(x)");
+	});
+
+	it("converts a single indentation that is not a whole number of the file's levels", () => {
+		// Two spaces in a file indented by four: the model's level, not an offset.
+		const py = "def f():\n    x = load()\n    return compute(x)\n";
+		const r = repairIndentation(py, {
+			oldText: "  x = load()\n  return compute(x)",
+			newText: "  x = load()\n  if x:\n    return compute(x)",
+		});
+		expect(r?.newText).toBe("    x = load()\n    if x:\n        return compute(x)");
+	});
+
 	it("leaves exact matches, missing text and ambiguous matches alone", () => {
 		expect(repairIndentation(file, { oldText: "\treturn text;", newText: "x" })).toBeUndefined();
 		expect(repairIndentation(file, { oldText: "  return nothing;", newText: "x" })).toBeUndefined();
