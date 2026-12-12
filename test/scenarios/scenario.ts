@@ -184,7 +184,7 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 	const settings: Settings = {
 		...merged,
 		telemetry: { ...merged.telemetry, dir: base.telemetry.dir },
-		masking: { ...merged.masking, outputsDir: base.masking.outputsDir },
+		outputs: { ...merged.outputs, dir: base.outputs.dir },
 	};
 
 	const faux = fauxProvider({
@@ -273,9 +273,9 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 			await session.waitForIdle();
 		},
 		file: (path) => readFileSync(join(cwd, path), "utf8"),
-		savedOutputs: () => readTree(settings.masking.outputsDir),
+		savedOutputs: () => readTree(settings.outputs.dir),
 		savedOutput: (name) =>
-			Object.entries(readTree(settings.masking.outputsDir)).find(([path]) => path.endsWith(`/${name}`))?.[1],
+			Object.entries(readTree(settings.outputs.dir)).find(([path]) => path.endsWith(`/${name}`))?.[1],
 		async end() {
 			await close();
 			if (errors.length) throw new Error(`Extension errors:\n${errors.join("\n")}`);

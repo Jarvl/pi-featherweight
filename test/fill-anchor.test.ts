@@ -121,7 +121,7 @@ describe("fill-based masking", () => {
 		const masks: FeatherweightEvents["mask"][] = [];
 		bus.on("mask", (e) => masks.push(e));
 		const state = new MaskState();
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: "/nonexistent/fw-test" } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: "/nonexistent/fw-test" } });
 		registerMasking(pi.api, settings, bus, state);
 		await pi.emit("session_start", { reason: "startup" }, ctx);
 
@@ -154,7 +154,8 @@ describe("fill-based masking", () => {
 	it("keeps the turn-count trigger when asked", async () => {
 		const pi = fakePi();
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { trigger: "turns", outputsDir: "/nonexistent/fw-test", stripThinking: false },
+			masking: { trigger: "turns", stripThinking: false },
+			outputs: { dir: "/nonexistent/fw-test" },
 		});
 		registerMasking(pi.api, settings, new EventBus());
 		const out = await runContext(pi, convo(15, 1000));
@@ -175,7 +176,7 @@ describe("fill-based masking", () => {
 		registerTools(pi.api, settings, bus, state);
 		registerMasking(
 			pi.api,
-			mergeSettings(settings, { masking: { outputsDir: "/nonexistent/fw-test" } }),
+			mergeSettings(settings, { outputs: { dir: "/nonexistent/fw-test" } }),
 			bus,
 			state,
 		);

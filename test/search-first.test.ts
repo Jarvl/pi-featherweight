@@ -116,7 +116,7 @@ describe("caps hook with file maps", () => {
 		const pi = fakePi();
 		const unread = new UnreadTracker();
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { outputsDir: join(dir, "out") },
+			outputs: { dir: join(dir, "out") },
 			anchor: { minFill: 0, refreshTurns: 1 },
 		});
 		registerCaps(pi.api, settings, undefined, { unread, counter: () => async () => undefined });

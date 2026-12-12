@@ -4,105 +4,29 @@
  * writes status, facts, changes and dead ends.
  */
 
-import { PLAN_TOOL_NAME, type PlanStep, parsePlan } from "../anchor/anchor.ts";
-
-export const HANDOFF_TAG = "handoff";
-
-interface MessageLike {
-	role: string;
-	content?: unknown;
-	summary?: unknown;
-	toolCallId?: string;
-	toolName?: string;
-	isError?: boolean;
-}
-
-interface ToolCallLike {
-	type?: string;
-	id?: string;
-	name?: string;
-	arguments?: unknown;
-}
-
-function textOf(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return (content as { type?: string; text?: unknown }[])
-		.filter((p) => p?.type === "text" && typeof p.text === "string")
-		.map((p) => p.text as string)
-		.join("\n");
-}
-
-function toolCalls(m: MessageLike): ToolCallLike[] {
-	if (m.role !== "assistant" || !Array.isArray(m.content)) return [];
-	return (m.content as ToolCallLike[]).filter((p) => p?.type === "toolCall");
-}
-
-/** Text of a compaction summary message, if this is one. */
-export function summaryText(m: MessageLike): string | undefined {
-	return m.role === "compactionSummary" && typeof m.summary === "string" ? m.summary : undefined;
-}
-
-const section = (note: string, tag: string) => {
-	const m = new RegExp(`<${tag}>\\n?([\\s\\S]*?)\\n?</${tag}>`).exec(note);
-	return m?.[1];
-};
-
-/** The task recorded in a handoff note. */
-export function noteTask(note: string): string | undefined {
-	return section(note, "task")?.trim() || undefined;
-}
-
-/** The plan recorded in a handoff note. */
-export function notePlan(note: string): PlanStep[] | undefined {
-	const body = section(note, "plan");
-	if (!body) return undefined;
-	const steps: PlanStep[] = [];
-	for (const line of body.split("\n")) {
-		const m = /^\[(x| |>)\] (.+)$/.exec(line.trim());
-		if (m?.[2]) steps.push({ text: m[2], status: m[1] === "x" ? "done" : m[1] === ">" ? "doing" : "todo" });
-	}
-	return steps.length ? steps : undefined;
-}
-
-/** The latest user request in the messages, as written. */
-export function latestRequest(messages: readonly MessageLike[]): string | undefined {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const m = messages[i];
-		if (m?.role !== "user") continue;
-		const text = textOf(m.content).trim();
-		if (text && !text.startsWith("<task_anchor>")) return text;
-	}
-	return undefined;
-}
-
-/** The plan from the latest successful plan call. */
-export function latestPlanIn(messages: readonly MessageLike[]): PlanStep[] | undefined {
-	const failed = new Set(
-		messages.filter((m) => m.role === "toolResult" && m.isError && m.toolCallId).map((m) => m.toolCallId),
-	);
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const calls = toolCalls(messages[i] as MessageLike).filter(
-			(c) => c.name === PLAN_TOOL_NAME && !failed.has(c.id ?? ""),
-		);
-		const last = calls.at(-1);
-		if (last) return parsePlan(last.arguments);
-	}
-	return undefined;
-}
+import {
+	HANDOFF_TAG,
+	type Message,
+	notePlanSection,
+	noteTaskSection,
+	PLAN_TOOL_NAME,
+	type PlanStep,
+	planProgress,
+	toolCalls,
+} from "../transcript.ts";
 
 const PATH_TOOLS_READ = new Set(["read"]);
 const PATH_TOOLS_CHANGE = new Set(["edit", "write"]);
 
 /** Files read and changed through pi's file tools, most recent first. */
-export function filesTouched(messages: readonly MessageLike[]): { read: string[]; changed: string[] } {
+export function filesTouched(messages: readonly Message[]): { read: string[]; changed: string[] } {
 	const ok = new Set(
 		messages.filter((m) => m.role === "toolResult" && !m.isError && m.toolCallId).map((m) => m.toolCallId),
 	);
 	const read: string[] = [];
 	const changed: string[] = [];
 	for (let i = messages.length - 1; i >= 0; i--) {
-		for (const c of toolCalls(messages[i] as MessageLike).reverse()) {
+		for (const c of toolCalls(messages[i] as Message).reverse()) {
 			if (!ok.has(c.id ?? "")) continue;
 			const path = (c.arguments as { path?: unknown } | undefined)?.path;
 			if (typeof path !== "string") continue;
@@ -135,7 +59,7 @@ export function signature(tool: ToolInfo): string {
  * signatures. Built by the harness so the model can keep using them after the handoff.
  */
 export function toolsInUse(
-	messages: readonly MessageLike[],
+	messages: readonly Message[],
 	allowed: ReadonlySet<string>,
 	tools: readonly ToolInfo[],
 	max = 8,
@@ -146,7 +70,7 @@ export function toolsInUse(
 	const byName = new Map(tools.map((t) => [t.name, t]));
 	const names: string[] = [];
 	for (let i = messages.length - 1; i >= 0 && names.length < max; i--) {
-		for (const c of toolCalls(messages[i] as MessageLike).reverse()) {
+		for (const c of toolCalls(messages[i] as Message).reverse()) {
 			const name = c.name ?? "";
 			if (!name || allowed.has(name) || names.includes(name) || !ok.has(c.id ?? "")) continue;
 			names.push(name);
@@ -175,10 +99,10 @@ Dead ends:
 Write "none" for an empty section. Only state what the conversation shows; never guess what a file or output contains. Writing this note is not part of the task: never mention the note in it. Do not call tools. Do not continue the conversation.`;
 
 /** Tools that only look at things. A turn that used only these changed nothing. */
-export const LOOK_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "plan", "tool_search"]);
+export const LOOK_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", PLAN_TOOL_NAME, "tool_search"]);
 
 /** Whether any successful call might have changed something (an edit, write, bash or other tool). */
-export function mayHaveChanged(messages: readonly MessageLike[]): boolean {
+export function mayHaveChanged(messages: readonly Message[]): boolean {
 	const ok = new Set(
 		messages.filter((m) => m.role === "toolResult" && !m.isError && m.toolCallId).map((m) => m.toolCallId),
 	);
@@ -191,7 +115,7 @@ export function mayHaveChanged(messages: readonly MessageLike[]): boolean {
  * The calls of the last assistant message whose results come after it, unread by the model.
  * Returns short labels such as `read src/a.ts`.
  */
-export function pendingCalls(messages: readonly MessageLike[]): string[] {
+export function pendingCalls(messages: readonly Message[]): string[] {
 	const last = messages.length - 1;
 	if (messages[last]?.role !== "toolResult") return [];
 	let i = last;
@@ -211,7 +135,7 @@ export function pendingCalls(messages: readonly MessageLike[]): string[] {
 }
 
 /** Messages without the trailing tool results the model has not read yet. */
-export function withoutPending(messages: readonly MessageLike[]): MessageLike[] {
+export function withoutPending(messages: readonly Message[]): Message[] {
 	let end = messages.length;
 	while (end > 0 && messages[end - 1]?.role === "toolResult") end--;
 	return messages.slice(0, end);
@@ -240,8 +164,6 @@ export function cleanBody(body: string, opts: { noChanges: boolean }): string {
 	return out.trim();
 }
 
-const MARK = { done: "[x]", doing: "[>]", todo: "[ ]" } as const;
-
 export interface NoteParts {
 	task?: string;
 	plan?: PlanStep[];
@@ -261,13 +183,8 @@ export function buildNote(p: NoteParts): string {
 	const parts = [
 		"Context was compacted to save space. This note replaces the earlier conversation; the full history is still in the session file.",
 	];
-	if (p.task) parts.push(`Task (the user's latest request, as written):\n<task>\n${p.task}\n</task>`);
-	if (p.plan?.length) {
-		const done = p.plan.filter((s) => s.status === "done").length;
-		parts.push(
-			`Plan (${done}/${p.plan.length} done):\n<plan>\n${p.plan.map((s) => `${MARK[s.status]} ${s.text}`).join("\n")}\n</plan>`,
-		);
-	}
+	if (p.task) parts.push(`Task (the user's latest request, as written):\n${noteTaskSection(p.task)}`);
+	if (p.plan?.length) parts.push(`Plan (${planProgress(p.plan)}):\n${notePlanSection(p.plan)}`);
 	parts.push(p.body.trim());
 	const files: string[] = [];
 	if (p.files.changed.length) files.push(`Files changed: ${list(p.files.changed, 20)}`);
@@ -279,10 +196,6 @@ export function buildNote(p: NoteParts): string {
 			`Your last tool calls (${list(p.pending, 8)}) returned the results that follow this note. You have not read them yet: read them before deciding what to do next.`,
 		);
 	return `<${HANDOFF_TAG}>\n${parts.join("\n\n")}\n</${HANDOFF_TAG}>`;
-}
-
-export function isHandoff(summary: string): boolean {
-	return summary.startsWith(`<${HANDOFF_TAG}>`);
 }
 
 /** Keeps the start (where the task usually is) and most of the end of a long transcript. */

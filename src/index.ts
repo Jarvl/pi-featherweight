@@ -16,6 +16,7 @@ import { type GateOptions, registerGate } from "./gate/index.ts";
 import { type HandoffOptions, registerHandoff } from "./handoff/index.ts";
 import { registerMasking } from "./masking/index.ts";
 import { MaskState } from "./masking/state.ts";
+import { registerOutputs } from "./outputs/index.ts";
 import { type RepairOptions, registerLoopGuard, registerRepair } from "./repair/index.ts";
 import { registerLengthRecovery } from "./repair/length.ts";
 import { loadSettings, type Settings } from "./settings.ts";
@@ -25,7 +26,7 @@ import { registerTools } from "./tools/index.ts";
 
 /**
  * What the extension is built from. Everything it reads from or writes to the machine comes in
- * here: the folders are in `settings` (`telemetry.dir`, `masking.outputsDir`; see
+ * here: the folders are in `settings` (`telemetry.dir`, `outputs.dir`; see
  * `defaultSettings(dataDir)`), and each adapter left out is the real one.
  */
 export interface FeatherweightOptions {
@@ -70,10 +71,16 @@ export function createFeatherweight(pi: ExtensionAPI, options: FeatherweightOpti
 	registerRepair(pi, settings, bus, { syntax: options.syntax });
 	registerLengthRecovery(pi, settings, bus);
 	const unread = new UnreadTracker();
-	registerCaps(pi, settings, bus, { unread, counter });
-	registerMasking(pi, settings, bus, mask);
-	registerHandoff(pi, settings, bus, { write: options.writeNote, counter });
-	registerGate(pi, settings, bus, { run: options.runCheck, fingerprint: options.fingerprint });
+	// Caps, Masking, the Handoff and the Completion gate save to one store.
+	const outputs = registerOutputs(pi, settings);
+	registerCaps(pi, settings, bus, { unread, counter, outputs });
+	registerMasking(pi, settings, bus, mask, outputs);
+	registerHandoff(pi, settings, bus, { write: options.writeNote, counter, outputs });
+	registerGate(pi, settings, bus, {
+		run: options.runCheck,
+		fingerprint: options.fingerprint,
+		outputs,
+	});
 	// The anchor must be the last context handler, so it lands after every other change.
 	registerAnchor(pi, settings, unread, mask);
 	registerThinking(pi, settings);

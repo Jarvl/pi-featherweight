@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { PLAN_TOOL_NAME } from "./transcript.ts";
 
 /** Root folder for everything pi-featherweight writes on the user's machine. */
 export const DATA_DIR = join(homedir(), ".pi", "featherweight");
@@ -120,9 +121,13 @@ export interface MaskingSettings {
 	batchTurns: number;
 	/** Outputs shorter than this many characters are never masked. */
 	minChars: number;
-	/** Folder where masked outputs are saved, one subfolder per session. */
-	outputsDir: string;
-	/** Saved outputs older than this many days are deleted at session start. 0 keeps everything. */
+}
+
+/** Where Saved outputs go. Caps, Masking, the Handoff and the Completion gate all save here. */
+export interface OutputSettings {
+	/** Folder for Saved outputs, one subfolder per session. */
+	dir: string;
+	/** Session folders older than this many days are deleted at session start. 0 keeps everything. */
 	retentionDays: number;
 }
 
@@ -179,6 +184,7 @@ export interface Settings {
 	telemetry: TelemetrySettings;
 	tools: ToolSettings;
 	masking: MaskingSettings;
+	outputs: OutputSettings;
 	anchor: AnchorSettings;
 	caps: CapSettings;
 	handoff: HandoffSettings;
@@ -201,7 +207,7 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	},
 	tools: {
 		enabled: true,
-		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "plan"],
+		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", PLAN_TOOL_NAME],
 		maxLoad: 3,
 		maxResults: 6,
 		minRelativeScore: 0.25,
@@ -245,7 +251,9 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 		keepTurns: 10,
 		batchTurns: 5,
 		minChars: 300,
-		outputsDir: join(dataDir, "outputs"),
+	},
+	outputs: {
+		dir: join(dataDir, "outputs"),
 		retentionDays: 30,
 	},
 	anchor: {
@@ -297,16 +305,31 @@ export function expandHome(path: string): string {
 	return path;
 }
 
+/**
+ * The `outputs` block used to be two keys of `masking`. A settings file that still sets
+ * `masking.outputsDir` or `masking.retentionDays` keeps working; the `outputs` keys win.
+ */
+function withLegacyOutputs(parsed: DeepPartial<Settings>): DeepPartial<Settings> {
+	if (!isPlainObject(parsed) || !isPlainObject(parsed.masking)) return parsed;
+	const { outputsDir, retentionDays, ...masking } = parsed.masking as Record<string, unknown>;
+	const legacy: Record<string, unknown> = {};
+	if (typeof outputsDir === "string") legacy.dir = outputsDir;
+	if (typeof retentionDays === "number") legacy.retentionDays = retentionDays;
+	const outputs = isPlainObject(parsed.outputs) ? parsed.outputs : {};
+	return { ...parsed, masking, outputs: { ...legacy, ...outputs } } as DeepPartial<Settings>;
+}
+
 /** Reads the user's settings file and merges it over the defaults. A missing or invalid file uses defaults. */
 export function loadSettings(file: string = SETTINGS_FILE): { settings: Settings; error?: string } {
 	if (!existsSync(file)) return { settings: DEFAULT_SETTINGS };
 	try {
 		const parsed = JSON.parse(readFileSync(file, "utf8")) as DeepPartial<Settings>;
-		const settings = mergeSettings(DEFAULT_SETTINGS, parsed);
+		const settings = mergeSettings(DEFAULT_SETTINGS, withLegacyOutputs(parsed));
 		return {
 			settings: {
 				...settings,
 				telemetry: { ...settings.telemetry, dir: expandHome(settings.telemetry.dir) },
+				outputs: { ...settings.outputs, dir: expandHome(settings.outputs.dir) },
 			},
 		};
 	} catch (err) {

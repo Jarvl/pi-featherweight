@@ -10,17 +10,16 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
 	createLocalBashOperations,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { latestPlan, type PlanStep } from "../anchor/anchor.ts";
 import { tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
+import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
+import { currentPlan, PLAN_TOOL_NAME, type PlanStep } from "../transcript.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
 import { failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
 
@@ -43,6 +42,8 @@ export interface GateOptions {
 	/** A fingerprint of the working tree, so the gate runs only after changes; tests replace it. */
 	fingerprint?: (cwd: string) => Promise<string | undefined>;
 	detect?: (cwd: string) => Detected;
+	/** Where Saved outputs go. Left out, the feature registers its own store. */
+	outputs?: OutputStore;
 }
 
 export const GATE_MESSAGE_TYPE = "featherweight-gate";
@@ -147,6 +148,7 @@ export function registerGate(
 	const run = opts.run ?? shellRunner(pi);
 	const fingerprint = opts.fingerprint ?? gitFingerprint(pi);
 	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd));
+	const outputs = opts.outputs ?? registerOutputs(pi, settings);
 
 	let detected: Detected = { checks: [], source: "none" };
 	let detectedFor = "";
@@ -238,7 +240,7 @@ export function registerGate(
 	pi.on("tool_execution_end", (event) => {
 		if (event.isError) return;
 		if (CHANGE_TOOLS.has(event.toolName)) edited = true;
-		if (event.toolName === "plan") planned = true;
+		if (event.toolName === PLAN_TOOL_NAME) planned = true;
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
@@ -261,13 +263,13 @@ export function registerGate(
 
 		// A plan made during this prompt with steps left: remind once, before running checks.
 		if (cfg.planNudge && planned && !nudged) {
-			const plan = latestPlan(event.context.contextMessages as never) ?? [];
+			const plan = currentPlan(event.context.contextMessages as never) ?? [];
 			const open = plan.filter((s) => s.status !== "done");
 			if (open.length > 0) {
 				nudged = true;
 				bus?.emit("gate", { result: "plan", round: rounds, ms: 0 });
 				return send(
-					`[Completion check] Your plan still has steps that are not done:\n${stepList(open)}\nFinish them, or call plan to mark them done or drop them if they are no longer needed. Then give your final answer.`,
+					`[Completion check] Your plan still has steps that are not done:\n${stepList(open)}\nFinish them, or call ${PLAN_TOOL_NAME} to mark them done or drop them if they are no longer needed. Then give your final answer.`,
 					{ kind: "plan", open: open.map((s) => s.text) },
 				);
 			}
@@ -363,18 +365,8 @@ export function registerGate(
 
 		const maxChars = tokenBudget(settings, ctx).chars(cfg.outputFraction);
 		const tail = tailOf(result.output, maxChars);
-		let saved = "";
-		if (tail.cut) {
-			try {
-				const dir = join(settings.masking.outputsDir, ctx.sessionManager.getSessionId());
-				mkdirSync(dir, { recursive: true });
-				const file = join(dir, `gate-${Date.now()}.txt`);
-				writeFileSync(file, result.output, "utf8");
-				saved = ` The full output is saved to ${file}.`;
-			} catch {
-				saved = "";
-			}
-		}
+		const file = tail.cut ? outputs.save({ kind: "check" }, result.output) : undefined;
+		const saved = file ? ` The full output is saved to ${file}.` : "";
 		const how = result.timedOut
 			? `timed out after ${timeoutFor(check)} s`
 			: result.code === null

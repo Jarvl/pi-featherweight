@@ -7,6 +7,7 @@
  */
 
 import { tokensForChars } from "./budget/index.ts";
+import type { Message } from "./transcript.ts";
 
 interface UsageLike {
 	input?: number;
@@ -15,9 +16,7 @@ interface UsageLike {
 	cacheWrite?: number;
 }
 
-export interface MessageLike {
-	role: string;
-	content?: unknown;
+export interface MessageLike extends Message {
 	usage?: UsageLike;
 }
 

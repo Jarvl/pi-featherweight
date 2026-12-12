@@ -15,6 +15,7 @@ import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus, RepairKind } from "../events.ts";
 import type { Settings } from "../settings.ts";
+import { PLAN_TOOL_NAME, textOf } from "../transcript.ts";
 import {
 	duplicateWarning,
 	editsOf,
@@ -36,15 +37,6 @@ const FILE_TOOLS = new Set(["edit", "write"]);
 const MAX_FILE = 1_000_000;
 
 type Text = { type: "text"; text: string };
-const textOf = (content: unknown): string =>
-	Array.isArray(content)
-		? (content as { type?: string; text?: string }[])
-				.filter((p) => p?.type === "text")
-				.map((p) => p.text ?? "")
-				.join("\n")
-		: typeof content === "string"
-			? content
-			: "";
 
 function pathOf(input: Record<string, unknown>, cwd: string): string | undefined {
 	const raw =
@@ -262,7 +254,7 @@ export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: Ev
 	pi.on("before_agent_start", reset);
 
 	pi.on("tool_call", (event, ctx) => {
-		if (event.toolName === "plan") return undefined;
+		if (event.toolName === PLAN_TOOL_NAME) return undefined;
 		const key = `${event.toolName}:${stableKey(event.input)}`;
 		streak = key === last ? streak + 1 : 1;
 		last = key;
