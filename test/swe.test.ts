@@ -184,6 +184,9 @@ describe("SWE-bench runs", () => {
 		expect(s).toContain("1 of 4 runs ended with no change");
 		expect(s).toContain("1 runs hit the time limit");
 		expect(s).not.toContain("| m | stock | t1 |");
+		expect(s).not.toContain("at a time on their server");
+		const parallel = sweSummary([{ ...rs[0], remoteLanes: 2 }]);
+		expect(parallel).toContain("Remote models ran up to 2 at a time on their server");
 	});
 });
 
