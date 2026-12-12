@@ -399,52 +399,49 @@ describe("path and no-change hints", () => {
 });
 
 describe("loop guard", () => {
-	function setup() {
+	function setup(stopAt = 8) {
 		const pi = fakePi();
 		const bus = new EventBus();
 		const events: FeatherweightEvents["repair"][] = [];
 		bus.on("repair", (e) => events.push(e));
-		registerLoopGuard(pi.api, DEFAULT_SETTINGS, bus);
+		registerLoopGuard(pi.api, { ...DEFAULT_SETTINGS, loopGuard: { enabled: true, stopAt } }, bus);
 		const notify = vi.fn();
 		const ctx = { hasUI: true, ui: { notify } };
 		let id = 0;
 		const call = async (toolName: string, input: unknown) => {
-			const toolCallId = `c${++id}`;
 			const [h] = pi.handlers.get("tool_call") ?? [];
-			const blocked = (await h?.({ toolName, toolCallId, input }, ctx)) as
+			return (await h?.({ toolName, toolCallId: `c${++id}`, input }, ctx)) as
 				| { block: boolean; reason: string; terminate?: boolean }
-				| undefined;
-			if (blocked) return blocked;
-			const [r] = pi.handlers.get("tool_result") ?? [];
-			return (await r?.({ toolName, toolCallId, input, content: [{ type: "text", text: "out" }] }, ctx)) as
-				| { content: { text: string }[] }
 				| undefined;
 		};
 		return { pi, events, call, notify };
 	}
 
-	it("reminds on the second identical call, blocks the third, and stops after repeated blocks", async () => {
+	it("lets repeats run and stops only at the 8th identical call in a row", async () => {
 		const { call, events, notify } = setup();
-		expect(await call("read", { path: "a", limit: 5 })).toBeUndefined();
-		const second = (await call("read", { limit: 5, path: "a" })) as { content: { text: string }[] };
-		expect(second.content.at(-1)?.text).toContain("Reminder: you already made this exact read call");
-		expect(await call("read", { path: "a", limit: 5 })).toMatchObject({ block: true });
-		expect(await call("read", { path: "a", limit: 5 })).toMatchObject({ block: true });
-		expect(await call("read", { path: "a", limit: 5 })).toMatchObject({ block: true, terminate: true });
+		for (let i = 1; i < 8; i++) expect(await call("read", { path: "a", limit: 5 })).toBeUndefined();
+		expect(events).toEqual([]);
+		const stop = await call("read", { limit: 5, path: "a" });
+		expect(stop).toMatchObject({ block: true, terminate: true });
+		expect(stop?.reason).toContain("8th identical read call in a row");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Stopped"), "warning");
-		expect(events.map((e) => e.kind)).toEqual(["repeat_warn", "repeat_block", "repeat_block", "loop_stop"]);
+		expect(events.map((e) => e.kind)).toEqual(["loop_stop"]);
 	});
 
-	it("resets after an edit and on a new prompt, and ignores plan", async () => {
-		const { pi, call } = setup();
+	it("starts over after a different call or a new prompt, and ignores plan", async () => {
+		const { pi, call, events } = setup(3);
 		await call("bash", { command: "npm test" });
 		await call("bash", { command: "npm test" });
-		await pi.emit("tool_execution_end", { toolName: "edit", isError: false });
+		await call("read", { path: "a" });
 		expect(await call("bash", { command: "npm test" })).toBeUndefined();
-		await call("bash", { command: "npm test" });
+		expect(await call("bash", { command: "npm test" })).toBeUndefined();
 		await pi.emit("before_agent_start", {});
 		expect(await call("bash", { command: "npm test" })).toBeUndefined();
+		await call("plan", { steps: [] });
+		expect(await call("bash", { command: "npm test" })).toBeUndefined();
 		for (let i = 0; i < 4; i++) expect(await call("plan", { steps: [] })).toBeUndefined();
+		expect(events).toEqual([]);
+		expect(await call("bash", { command: "npm test" })).toMatchObject({ terminate: true });
 	});
 
 	it("keys arguments in any order", () => {
