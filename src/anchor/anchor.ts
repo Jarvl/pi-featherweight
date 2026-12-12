@@ -96,11 +96,13 @@ export function latestTask(messages: readonly MessageLike[]): string | undefined
 	return undefined;
 }
 
-/** The most recent tool result, if it failed. */
+/** The most recent tool result, if it failed (shell exit codes don't count). */
 export function lastError(messages: readonly MessageLike[]): { tool: string; text: string } | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
 		if (m?.role !== "toolResult") continue;
+		// A shell command that exits non-zero (grep finding nothing) is a result, not a failure.
+		if (m.toolName === "bash" || m.toolName === "powershell") return undefined;
 		return m.isError ? { tool: m.toolName ?? "tool", text: textOf(m.content).trim() } : undefined;
 	}
 	return undefined;

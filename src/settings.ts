@@ -93,6 +93,8 @@ export interface RepairSettings {
 	hints: boolean;
 	/** Fix an edit whose old text differs from the file only in indentation or trailing spaces. */
 	fixIndentation: boolean;
+	/** Times per prompt to continue after a reply cut off at the output limit with no tool call (0: off). */
+	lengthRecovery: number;
 }
 
 export interface LoopGuardSettings {
@@ -197,6 +199,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		revertBrokenEdits: true,
 		hints: true,
 		fixIndentation: true,
+		lengthRecovery: 2,
 	},
 	loopGuard: {
 		enabled: true,

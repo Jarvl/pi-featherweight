@@ -80,9 +80,16 @@ describe("anchor helpers", () => {
 	});
 
 	it("reports an error only when the most recent tool result failed", () => {
-		const failed = [result("a", "bash", "exit 1", true)];
-		expect(lastError(failed)).toEqual({ tool: "bash", text: "exit 1" });
+		const failed = [result("a", "read", "ENOENT: no such file", true)];
+		expect(lastError(failed)).toEqual({ tool: "read", text: "ENOENT: no such file" });
 		expect(lastError([...failed, result("b", "read", "ok")])).toBeUndefined();
+	});
+
+	it("does not count a shell command's non-zero exit as a failure", () => {
+		expect(
+			lastError([result("a", "bash", "(no output)\n\nCommand exited with code 1", true)]),
+		).toBeUndefined();
+		expect(lastError([result("a", "powershell", "exit 1", true)])).toBeUndefined();
 	});
 
 	it("clips to the budget, keeping start and end", () => {
@@ -106,12 +113,12 @@ describe("buildAnchor", () => {
 				{ text: "test it", status: "todo" },
 			]),
 			result("p", "plan", "Plan saved"),
-			result("b", "bash", "npm test failed", true),
+			result("b", "edit", "Could not find the exact text", true),
 		];
 		const text = buildAnchor(msgs, { maxChars: 2000, planTool: true }) ?? "";
 		expect(text).toBe(
 			"<task_anchor>\nTask: Fix the login bug\n\nPlan (1/3 done):\n[x] find it\n[>] fix it\n[ ] test it\n\n" +
-				"Last tool call failed (bash): npm test failed\n</task_anchor>",
+				"Last tool call failed (edit): Could not find the exact text\n</task_anchor>",
 		);
 	});
 

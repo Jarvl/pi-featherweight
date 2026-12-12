@@ -210,8 +210,10 @@ export function formatSummary(s: SessionSummary): string {
 		[r.syntax_warning, "syntax warnings"],
 		[r.indent_fixed, "edits with indentation fixed"],
 		[r.edit_hint, "edit-not-found hints"],
+		[r.path_hint, "missing-path hints"],
 		[r.tool_hint, "wrong-tool hints"],
 		[r.schema_hint, "argument hints"],
+		[r.length_recovery, "replies cut off at the output limit, continued"],
 	]
 		.filter(([n]) => n)
 		.map(([n, what]) => `${n} ${what}`);

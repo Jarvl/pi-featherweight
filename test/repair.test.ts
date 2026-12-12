@@ -1,11 +1,18 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { editsOf, findDuplicate, notFoundHint, repairIndentation } from "../src/repair/edits.ts";
-import { closestTool, exampleFor, schemaHint, unknownToolHint } from "../src/repair/hints.ts";
+import {
+	closestTool,
+	exampleFor,
+	noChangeHint,
+	schemaHint,
+	similarPaths,
+	unknownToolHint,
+} from "../src/repair/hints.ts";
 import { registerLoopGuard, registerRepair, stableKey } from "../src/repair/index.ts";
 import { checkSyntax } from "../src/repair/syntax.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
@@ -236,6 +243,48 @@ describe("repair hooks", () => {
 		return { pi, events, tool };
 	}
 
+	it("points a read of a missing path at files with that name", async () => {
+		const { tool, events } = setup();
+		mkdirSync(join(dir, "django", "db", "migrations"), { recursive: true });
+		mkdirSync(join(dir, "other"), { recursive: true });
+		writeFileSync(join(dir, "django", "db", "migrations", "serializer.py"), "x = 1\n");
+		writeFileSync(join(dir, "other", "serializer.py"), "y = 2\n");
+		const missing = join(dir, "db", "migrations", "serializer.py");
+		const r = await tool(
+			"read",
+			{ path: missing },
+			() => {},
+			`ENOENT: no such file or directory, access '${missing}'`,
+			true,
+		);
+		const hint = r?.content.at(-1)?.text ?? "";
+		expect(hint).toContain(
+			"doesn't exist. Files with that name: django/db/migrations/serializer.py, other/serializer.py",
+		);
+		expect(events.map((e) => e.kind)).toEqual(["path_hint"]);
+		expect(
+			await tool("read", { path: join(dir, "nope.py") }, () => {}, "ENOENT: no such file", true),
+		).toBeUndefined();
+	});
+
+	it("says where the new text already is when an edit changes nothing", async () => {
+		const { tool } = setup();
+		const file = join(dir, "a.py");
+		writeFileSync(file, "def f():\n    return compute(1)\n");
+		const edit = {
+			path: file,
+			edits: [{ oldText: "    return compute(1)", newText: "    return compute(1)" }],
+		};
+		const r = await tool(
+			"edit",
+			edit,
+			() => {},
+			`No changes made to ${file}. The replacement produced identical content.`,
+			true,
+		);
+		expect(r?.content.at(-1)?.text).toContain("already has your newText (its first line is at line 2)");
+	});
+
 	it("undoes an edit that breaks a file that parsed before", async () => {
 		const { tool, events } = setup();
 		// JavaScript, so the check does not depend on a typescript package next to the temp folder.
@@ -332,6 +381,20 @@ describe("repair hooks", () => {
 		);
 		expect(await h?.(msg("some other error"), {})).toBeUndefined();
 		expect(events.map((e) => e.kind)).toEqual(["tool_hint", "schema_hint"]);
+	});
+});
+
+describe("path and no-change hints", () => {
+	it("prefers the match sharing the most trailing path parts", () => {
+		mkdirSync(join(dir, "a", "x"), { recursive: true });
+		mkdirSync(join(dir, "b", "y", "x"), { recursive: true });
+		writeFileSync(join(dir, "a", "x", "f.py"), "");
+		writeFileSync(join(dir, "b", "y", "x", "f.py"), "");
+		expect(similarPaths(dir, join(dir, "y", "x", "f.py"))).toEqual(["b/y/x/f.py", "a/x/f.py"]);
+	});
+
+	it("falls back to saying nothing changed", () => {
+		expect(noChangeHint("a\n", [{ oldText: "zz", newText: "zz" }])).toContain("nothing changed");
 	});
 });
 

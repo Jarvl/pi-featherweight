@@ -389,7 +389,7 @@ export function registerGate(
 						.join("\n")}${fresh.length > 20 ? `\n- ... and ${fresh.length - 20} more` : ""}`
 				: "";
 		return send(
-			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}.${newOnes}\n${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), or the failure is unrelated to your task, do not change anything; say so in your final answer.`,
+			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}.${newOnes}\n${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), the failure is unrelated to your task, or a failing test checks the old behaviour that the request asks you to change, do not change anything; say so briefly in your final answer.`,
 			{ kind: "check", command: check.command, code: result.code, round: rounds, newFailures: fresh },
 		);
 	});

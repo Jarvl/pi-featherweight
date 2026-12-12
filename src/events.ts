@@ -46,7 +46,9 @@ export type RepairKind =
 	| "schema_hint"
 	| "repeat_warn"
 	| "repeat_block"
-	| "loop_stop";
+	| "loop_stop"
+	| "length_recovery"
+	| "path_hint";
 
 type Listener<T> = (payload: T) => void;
 
