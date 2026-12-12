@@ -84,7 +84,7 @@ describe("gate hook", () => {
 			async (_cmd: string, _cwd?: string, _opts?: unknown) =>
 				results.shift() ?? { code: 0, output: "ok", timedOut: false },
 		);
-		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: dir }, gate: over });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir }, gate: over });
 		registerGate(pi.api, settings, bus, {
 			run,
 			fingerprint: async () => tree,

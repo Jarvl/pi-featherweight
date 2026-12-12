@@ -182,7 +182,7 @@ describe("handoff hook", () => {
 		const bus = new EventBus();
 		const events: FeatherweightEvents["handoff"][] = [];
 		bus.on("handoff", (e) => events.push(e));
-		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: dir } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir } });
 		registerHandoff(pi.api, settings, bus, { write, counter: () => async () => undefined });
 		const abort = vi.fn();
 		const ctx = {

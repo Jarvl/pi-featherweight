@@ -211,6 +211,13 @@ pi starts compaction when the context passes the window minus its `compaction.re
 </details>
 
 <details>
+<summary><b>Saved outputs</b> &nbsp;<code>outputs</code></summary>
+
+Saved outputs (what caps, masking, the handoff and the completion gate keep on disk) go under `outputs.dir`, one folder per session. Folders older than `outputs.retentionDays` are deleted at session start, whichever of those features are on. A settings file that still sets `masking.outputsDir` or `masking.retentionDays` keeps working.
+
+</details>
+
+<details>
 <summary><b>Tool-call repair</b> &nbsp;<code>repair</code></summary>
 
 Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example; for a `read` of a path that doesn't exist, files with the same name in the repo; for an edit that changed nothing, where its new text already is in the file.
@@ -254,8 +261,6 @@ A small model can think for tens of thousands of tokens in one reply and run out
 
 <details>
 <summary><b>Telemetry</b> &nbsp;<code>telemetry</code></summary>
-
-Saved outputs (what caps, masking, the handoff and the completion gate keep on disk) go under `outputs.dir`, one folder per session. Folders older than `outputs.retentionDays` are deleted at session start, whichever of those features are on. A settings file that still sets `masking.outputsDir` or `masking.retentionDays` keeps working.
 
 Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine. The system and tools slots are counted exactly with llama.cpp's `/tokenize` each time the system prompt or tool set changes; the other slots split the rest of the reported prompt tokens by their share of characters.
 

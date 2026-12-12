@@ -31,10 +31,7 @@ const safeName = (s: string) => {
 export class OutputStore {
 	private session = "unknown";
 
-	constructor(
-		private readonly cfg: OutputSettings,
-		private readonly now: () => number = Date.now,
-	) {}
+	constructor(private readonly cfg: OutputSettings) {}
 
 	/** Later saves go to this session's folder. */
 	startSession(id: string): void {
@@ -65,7 +62,7 @@ export class OutputStore {
 		const { dir, retentionDays } = this.cfg;
 		try {
 			if (retentionDays <= 0 || !existsSync(dir)) return;
-			const cutoff = this.now() - retentionDays * 86_400_000;
+			const cutoff = Date.now() - retentionDays * 86_400_000;
 			for (const name of readdirSync(dir)) {
 				const path = join(dir, name);
 				try {
@@ -82,8 +79,8 @@ export class OutputStore {
 	private fileName(dir: string, what: SavedOutput): string {
 		if (what.kind === "original") return `${safeName(what.toolCallId)}.full.txt`;
 		if (what.kind === "sent") return `${safeName(what.toolCallId)}.txt`;
-		// Every check run gets its own file, even two in the same millisecond.
-		const base = `gate-${this.now()}`;
+		// Every Completion check run gets its own file, even two in the same millisecond.
+		const base = `gate-${Date.now()}`;
 		let name = `${base}.txt`;
 		for (let n = 2; existsSync(join(dir, name)); n++) name = `${base}-${n}.txt`;
 		return name;
