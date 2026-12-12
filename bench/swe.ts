@@ -883,34 +883,83 @@ async function runAll() {
 
 const RUN_ID = "fw-bench";
 
-async function grade() {
-	const python = resolve(opt("python", join(DATA, "venv", "bin", "python")) as string);
-	if (!existsSync(python)) {
-		console.error(`No grader Python at ${python}. Run setup, or pass --python.`);
-		process.exit(1);
+const graderLogs = () => join(outDir, "grader");
+const reportPath = (name: string, task: string) =>
+	join(graderLogs(), "logs", "run_evaluation", RUN_ID, name, task, "report.json");
+
+/**
+ * Fills in each run's verdict from the grader's per-task reports. Verdicts are read, never
+ * written back to results.jsonl, so grading can go on while a run appends to that file.
+ */
+function withGrades(results: SweResult[]): SweResult[] {
+	for (const res of results) {
+		if (res.patchFiles === 0) {
+			res.resolved = false;
+			res.pass = false;
+			res.gradeNote = "empty patch";
+			continue;
+		}
+		const report = reportPath(predictionName(res.model, res.setup, res.run), res.task);
+		if (!existsSync(report)) {
+			res.resolved = undefined;
+			res.gradeNote = existsSync(dirname(report)) ? "grader error" : undefined;
+			continue;
+		}
+		const verdict = readInstanceReport(readFileSync(report, "utf8"), res.task);
+		res.resolved = verdict ?? false;
+		res.gradeNote = verdict === undefined ? "grader error" : undefined;
+		res.pass = res.resolved;
 	}
-	const workers = opt("workers", "2") as string;
-	const results = readResults();
-	const logs = join(outDir, "grader");
+	return results;
+}
+
+/** Whether a `swe.ts run` is going on this machine (Linux: reads /proc). */
+function runIsGoing(): boolean {
+	if (!existsSync("/proc")) return false;
+	for (const pid of readdirSync("/proc")) {
+		if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+		try {
+			const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+			const script = args.findIndex((a) => a.endsWith("swe.ts"));
+			if (script >= 0 && args[script + 1] === "run") return true;
+		} catch {
+			// the process ended
+		}
+	}
+	return false;
+}
+
+/**
+ * Grades every patch in preds/ that has no report yet, one predictions file at a time.
+ * `skip` holds tasks to leave out (with --watch, ones the grader already failed on once).
+ */
+function gradePending(python: string, workers: string, skip = new Set<string>()): string[] {
+	const logs = graderLogs();
 	mkdirSync(logs, { recursive: true });
+	const tried: string[] = [];
 	const files = existsSync(predsDir) ? readdirSync(predsDir).filter((f) => f.endsWith(".jsonl")) : [];
 	for (const f of files) {
 		const name = f.replace(/\.jsonl$/, "");
 		// The grader keys predictions by task; the last line for a task wins.
 		const preds = new Map<string, { instance_id: string; model_name_or_path: string; model_patch: string }>();
-		for (const line of readFileSync(join(predsDir, f), "utf8").split("\n"))
-			if (line.trim()) {
+		for (const line of readFileSync(join(predsDir, f), "utf8").split("\n")) {
+			if (!line.trim()) continue;
+			try {
 				const p = JSON.parse(line) as {
 					instance_id: string;
 					model_name_or_path: string;
 					model_patch: string;
 				};
 				preds.set(p.instance_id, p);
+			} catch {
+				// a line still being written by the run
 			}
+		}
 		const todo = [...preds.values()].filter(
 			(p) =>
 				p.model_patch.trim() &&
-				!existsSync(join(logs, "logs", "run_evaluation", RUN_ID, name, p.instance_id, "report.json")),
+				!skip.has(`${name}/${p.instance_id}`) &&
+				!existsSync(reportPath(name, p.instance_id)),
 		);
 		if (todo.length === 0) continue;
 		const merged = join(logs, `${name}.preds.jsonl`);
@@ -937,34 +986,47 @@ async function grade() {
 			{ cwd: logs, stdio: "inherit" },
 		);
 		if (r.status !== 0) console.warn(`! The grader exited with code ${r.status} for ${name}.`);
+		tried.push(...todo.map((p) => `${name}/${p.instance_id}`));
 	}
-	// Fill in each run's verdict from the grader's per-task reports.
-	for (const res of results) {
-		const name = predictionName(res.model, res.setup, res.run);
-		if (res.patchFiles === 0) {
-			res.resolved = false;
-			res.gradeNote = "empty patch";
-			continue;
-		}
-		const report = join(logs, "logs", "run_evaluation", RUN_ID, name, res.task, "report.json");
-		if (!existsSync(report)) {
-			res.resolved = undefined;
-			res.gradeNote = existsSync(dirname(report)) ? "grader error" : undefined;
-			continue;
-		}
-		const verdict = readInstanceReport(readFileSync(report, "utf8"), res.task);
-		res.resolved = verdict ?? false;
-		res.gradeNote = verdict === undefined ? "grader error" : undefined;
-		res.pass = res.resolved;
+	return tried;
+}
+
+async function grade() {
+	const python = resolve(opt("python", join(DATA, "venv", "bin", "python")) as string);
+	if (!existsSync(python)) {
+		console.error(`No grader Python at ${python}. Run setup, or pass --python.`);
+		process.exit(1);
 	}
-	const tmp = `${resultsFile}.tmp`;
-	writeFileSync(tmp, `${results.map((r) => JSON.stringify(r)).join("\n")}\n`);
-	renameSync(tmp, resultsFile);
-	writeSummary(results);
+	if (!flag("watch")) {
+		gradePending(python, opt("workers", "2") as string);
+		writeSummary();
+		return;
+	}
+	// --watch: grade runs as they finish, one at a time, until no run is going; then a last pass.
+	const interval = Math.max(5, Number(opt("interval", "60")) || 60) * 1000;
+	const workers = opt("workers", "1") as string;
+	const failed = new Set<string>();
+	console.log(
+		`Grading runs as they finish (checking every ${interval / 1000} s; ends when no run is going).`,
+	);
+	for (;;) {
+		const going = runIsGoing();
+		const tried = gradePending(python, workers, failed);
+		// A task the grader couldn't finish is tried once more in the last pass, not every minute.
+		for (const t of tried) {
+			const [name, task] = t.split("/");
+			if (!existsSync(reportPath(name, task))) failed.add(t);
+		}
+		if (tried.length > 0) writeSummary();
+		if (!going) break;
+		await new Promise((r) => setTimeout(r, interval));
+	}
+	if (failed.size > 0) gradePending(python, workers);
+	writeSummary();
 }
 
 function writeSummary(results = readResults()) {
-	const text = sweSummary(results);
+	const text = sweSummary(withGrades(results));
 	const path = join(outDir, "summary.md");
 	writeFileSync(path, `${text}\n`);
 	console.log(`\n${text}\n\nSummary written to ${path}`);
