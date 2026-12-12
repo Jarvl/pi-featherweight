@@ -31,7 +31,7 @@ export interface Masking {
 	/**
 	 * A copy of `messages` with the results of older Turns replaced by Placeholders, or undefined
 	 * when nothing changes. Moves the Masking boundary when a Masking batch is due and reports
-	 * each batch once.
+	 * each Masking batch once.
 	 */
 	apply<M extends Message>(messages: readonly M[], turns: number, ctx: BudgetContext): M[] | undefined;
 	/**
@@ -45,17 +45,17 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 	const cfg = settings.masking;
 	const keepTools = new Set([CATALOG_TOOL_NAME]);
 	let boundary = 0;
-	/** Turns in the Request when the boundary last moved (fill trigger). */
+	/** Turns in the Request when the Masking boundary last moved (fill trigger). */
 	let movedAt = -1;
-	/** The boundary of the last batch reported. */
+	/** The Masking boundary of the last Masking batch reported. */
 	let reported = 0;
 
 	// Without a saved copy the Placeholder simply omits the path.
 	const save = (toolCallId: string, text: string) => store.save({ kind: "sent", toolCallId }, text);
 
 	/**
-	 * Whether a fill-based batch is due for a Request with `turns` Turns that holds about `tokens`
-	 * tokens. Usage recorded before the last move still counts the replaced text, so the boundary
+	 * Whether a fill-based Masking batch is due for a Request with `turns` Turns that holds about `tokens`
+	 * tokens. Usage recorded before the last move still counts the replaced text, so the Masking boundary
 	 * moves at most once per new reply.
 	 */
 	const due = (ctx: BudgetContext, turns: number, tokens: number): boolean => {
@@ -101,7 +101,7 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 			}
 			const result = maskMessages(messages, fill ? { ...opts, boundary } : opts, save);
 			if (!fill) boundary = result.boundary;
-			// A boundary that moved back (a model with a larger keepTurns) is reported afresh.
+			// A Masking boundary that moved back (a model with a larger keepTurns) is reported afresh.
 			if (result.boundary < reported) reported = 0;
 			if (result.boundary > reported) {
 				reported = result.boundary;
