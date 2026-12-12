@@ -204,21 +204,41 @@ export function repairIndentation(
 		map.set(from, to);
 	}
 	// For indentation the old text never used, convert by units (for example 4 spaces to a tab).
-	const unit = (xs: string[]) => xs.filter(Boolean).sort((a, b) => a.length - b.length)[0];
-	const oldUnit = unit([...map.keys()].filter((k) => k !== ""));
-	const fileUnit = unit([...map.values()].filter((v) => v !== ""));
+	// One unit is the step between two mapped indentations, the shortest there is.
+	const pairs = [...map].sort((x, y) => x[0].length - y[0].length);
+	let unit: [old: string, file: string] | undefined;
+	for (const [i, [shallow, shallowTo]] of pairs.entries())
+		for (const [deep, deepTo] of pairs.slice(i + 1)) {
+			if (!deep.startsWith(shallow) || !deepTo.startsWith(shallowTo) || deepTo === shallowTo) continue;
+			const step = deep.slice(shallow.length);
+			if (!unit || step.length < unit[0].length) unit = [step, deepTo.slice(shallowTo.length)];
+		}
+	// With one indentation mapped there is no step. If the old text's indentation and the file's
+	// differ only by an offset, the model nests the way the file does and no unit is needed: that
+	// is when one starts with the other and the old one is whole levels of the file. Otherwise the
+	// old indentation is taken as the model's one level, and the file's as its conversion.
+	const [onlyOld, onlyFile] = pairs.length === 1 && pairs[0] ? pairs[0] : ["", ""];
+	const level = file
+		.map(indentOf)
+		.filter(Boolean)
+		.sort((x, y) => x.length - y.length)[0];
+	const offsetOnly =
+		(onlyFile.startsWith(onlyOld) || onlyOld.startsWith(onlyFile)) &&
+		(!level || onlyOld.length % level.length === 0);
+	if (onlyOld && onlyFile && !offsetOnly) unit = [onlyOld, onlyFile];
 	const reindent = (l: string) => {
 		if (l.trim() === "") return l;
 		const ind = indentOf(l);
 		const mapped = map.get(ind);
 		if (mapped !== undefined) return mapped + l.slice(ind.length);
-		if (
-			oldUnit &&
-			fileUnit &&
-			ind.length % oldUnit.length === 0 &&
-			ind === oldUnit.repeat(ind.length / oldUnit.length)
-		)
-			return fileUnit.repeat(ind.length / oldUnit.length) + l.slice(ind.length);
+		// Count units from the deepest mapped indentation this one extends, so the line keeps the
+		// offset of the matched block; from nothing when it extends none.
+		const [from, to] = pairs.filter(([k]) => ind.startsWith(k)).at(-1) ?? ["", ""];
+		const extra = ind.slice(from.length);
+		const rest = l.slice(ind.length);
+		if (!unit) return to + extra + rest;
+		const units = extra.length / unit[0].length;
+		if (Number.isInteger(units) && extra === unit[0].repeat(units)) return to + unit[1].repeat(units) + rest;
 		return l;
 	};
 	// Blank lines dropped around the old text are dropped around the new text too.
