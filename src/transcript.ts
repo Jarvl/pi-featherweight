@@ -175,7 +175,7 @@ export function notePlan(note: string): PlanStep[] | undefined {
 // --- The current Task and Plan ---
 
 /**
- * Looks from the newest message back for the first answer `own` gives. A Handoff note stands in
+ * Looks from the newest message back for the first answer `fromMessage` gives. A Handoff note stands in
  * for everything before it, so the search ends there with what the note recorded. When no message
  * answers, `previousNote` does: the Handoff note of the last Handoff, for callers that hold it
  * apart from the messages.
@@ -183,13 +183,13 @@ export function notePlan(note: string): PlanStep[] | undefined {
 function latest<T>(
 	messages: readonly Message[],
 	previousNote: string | undefined,
-	own: (message: Message) => T | undefined,
+	fromMessage: (message: Message) => T | undefined,
 	fromNote: (note: string) => T | undefined,
 ): T | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
 		if (!m) continue;
-		const found = own(m);
+		const found = fromMessage(m);
 		if (found !== undefined) return found;
 		const note = handoffNoteOf(m);
 		if (note !== undefined) return fromNote(note);

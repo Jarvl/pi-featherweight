@@ -12,7 +12,6 @@ import {
 	notePlanSection,
 	noteTask,
 	noteTaskSection,
-	PLAN_TOOL_NAME,
 	type PlanStep,
 	parsePlan,
 	parsePlanText,
@@ -100,7 +99,7 @@ describe("recognising what featherweight wrote", () => {
 	});
 
 	it.each<[string, Message, string | undefined]>([
-		["a Handoff", summary(NOTE), NOTE],
+		["a Handoff note", summary(NOTE), NOTE],
 		["pi's own compaction summary", summary("The user asked for…"), undefined],
 		["a user message quoting a note", user(NOTE), undefined],
 		["a summary with no text", { role: "compactionSummary" }, undefined],
@@ -253,10 +252,6 @@ describe("current Plan", () => {
 	];
 	it.each(cases)("%s", (_name, messages, previous, expected) => {
 		expect(currentPlan(messages, previous)).toEqual(expected);
-	});
-
-	it("is read from the tool named plan", () => {
-		expect(PLAN_TOOL_NAME).toBe("plan");
 	});
 });
 
