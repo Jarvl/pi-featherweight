@@ -1,7 +1,7 @@
 /**
- * The tail anchor: a short block at the end of every request that restates the task, the plan
- * and the last tool error. It is rebuilt from the messages on every call and never saved, so the
- * cached prefix above it is untouched.
+ * The tail anchor: a short block that restates the task, the plan and any unread file ranges.
+ * It is appended to the newest tool result once the context is past a fill level, and then kept
+ * in place on later requests, so it becomes part of the cached prefix (see index.ts).
  */
 
 import { isHandoff, notePlan, noteTask } from "../handoff/note.ts";
@@ -43,6 +43,12 @@ function handoffSummary(message: MessageLike): string | undefined {
 
 export function isAnchor(message: MessageLike): boolean {
 	return message.role === "user" && textOf(message.content).startsWith(`<${ANCHOR_TAG}>`);
+}
+
+/** Whether a content part is an anchor appended to a tool result. */
+export function isAnchorPart(part: unknown): boolean {
+	const p = part as { type?: string; text?: unknown } | undefined;
+	return p?.type === "text" && typeof p.text === "string" && p.text.startsWith(`<${ANCHOR_TAG}>`);
 }
 
 /** Validates plan tool arguments into steps, or undefined if they are not a plan. */
@@ -127,6 +133,10 @@ export interface AnchorOptions {
 	planTool: boolean;
 	/** A line about files left partly unread by capped reads. */
 	unread?: string;
+	/** Most characters of the task to repeat. 0 or absent: the whole budget. */
+	taskChars?: number;
+	/** Add the last failed tool result. Off when the anchor sits right after that result. */
+	lastError?: boolean;
 }
 
 /** Builds the anchor text, or undefined when there is nothing to anchor (no user request yet). */
@@ -135,7 +145,7 @@ export function buildAnchor(messages: readonly MessageLike[], opts: AnchorOption
 	if (!task) return undefined;
 	const budget = Math.max(200, opts.maxChars) - `<${ANCHOR_TAG}>\n\n</${ANCHOR_TAG}>`.length;
 
-	const error = lastError(messages);
+	const error = opts.lastError === false ? undefined : lastError(messages);
 	const errorText = error
 		? `Last tool call failed (${error.tool}): ${clip(error.text.replace(/\s+/g, " "), 300)}`
 		: "";
@@ -152,7 +162,8 @@ export function buildAnchor(messages: readonly MessageLike[], opts: AnchorOption
 	// The task gets what is left after the plan and error, but at least half the budget.
 	const unreadText = opts.unread ? clip(opts.unread, 400) : "";
 	const fixed = planText.length + errorText.length + unreadText.length + 24;
-	const taskBudget = Math.max(Math.floor(budget / 2), budget - fixed);
+	const roomy = Math.max(Math.floor(budget / 2), budget - fixed);
+	const taskBudget = opts.taskChars && opts.taskChars > 0 ? Math.min(roomy, opts.taskChars) : roomy;
 	const parts = [`Task: ${clip(task, taskBudget)}`];
 	if (planText)
 		parts.push(

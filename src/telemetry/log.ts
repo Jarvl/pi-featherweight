@@ -69,6 +69,10 @@ export interface MaskRecord {
 	hidden: number;
 	/** Estimated tokens removed from each request by masking. */
 	saved: number;
+	/** Estimated tokens of thinking dropped from masked turns (included in `saved`). */
+	thinking?: number;
+	/** What started the batch. */
+	reason?: "fill" | "turns";
 }
 
 /** Tools unloaded after sitting idle. */

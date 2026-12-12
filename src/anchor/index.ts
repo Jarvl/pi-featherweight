@@ -3,6 +3,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type UnreadTracker, unreadLine } from "../caps/unread.ts";
+import { contextTokens } from "../fill.ts";
+import type { MaskState } from "../masking/state.ts";
 import { charsFor, type Settings, windowFor } from "../settings.ts";
 import { buildAnchor, PLAN_TOOL_NAME, parsePlan } from "./anchor.ts";
 
@@ -13,7 +15,75 @@ export const PLAN_DESCRIPTION =
 /** Plan calls in a row, with no other tool between them, before the next one is refused. */
 export const PLAN_STREAK_LIMIT = 3;
 
-export function registerAnchor(pi: ExtensionAPI, settings: Settings, unread?: UnreadTracker): void {
+interface ToolResultLike {
+	role: string;
+	toolCallId?: string;
+	content?: unknown;
+}
+
+/**
+ * Where anchors were placed in this session: tool call id of the result each one follows, its
+ * text and the assistant turn that owns that result.
+ */
+export class AnchorPlacements {
+	private placed = new Map<string, { text: string; turn: number }>();
+	private lastText = "";
+	private lastTurns = Number.NEGATIVE_INFINITY;
+
+	clear(): void {
+		this.placed.clear();
+		this.lastText = "";
+		this.lastTurns = Number.NEGATIVE_INFINITY;
+	}
+
+	get size(): number {
+		return this.placed.size;
+	}
+
+	/**
+	 * Places `text` after the result `id` when it differs from the last anchor or `refreshTurns`
+	 * turns have passed since it. Returns whether it was placed.
+	 */
+	offer(id: string, text: string, turns: number, refreshTurns: number): boolean {
+		if (this.placed.has(id)) return false;
+		if (text === this.lastText && turns - this.lastTurns < Math.max(1, refreshTurns)) return false;
+		this.placed.set(id, { text, turn: turns - 1 });
+		this.lastText = text;
+		this.lastTurns = turns;
+		return true;
+	}
+
+	/**
+	 * A copy of `messages` with every placed anchor appended to its tool result, skipping results
+	 * owned by turns before `boundary` (masking hid those, so their copy goes too).
+	 */
+	apply<M extends ToolResultLike>(messages: readonly M[], boundary: number): M[] | undefined {
+		if (this.placed.size === 0) return undefined;
+		let turn = -1;
+		let changed = false;
+		const out = messages.map((m) => {
+			if (m.role === "assistant") turn++;
+			if (m.role !== "toolResult" || !m.toolCallId) return m;
+			const p = this.placed.get(m.toolCallId);
+			if (!p || turn < boundary) return m;
+			changed = true;
+			const content = Array.isArray(m.content)
+				? m.content
+				: typeof m.content === "string"
+					? [{ type: "text", text: m.content }]
+					: [];
+			return { ...m, content: [...content, { type: "text", text: p.text }] };
+		});
+		return changed ? out : undefined;
+	}
+}
+
+export function registerAnchor(
+	pi: ExtensionAPI,
+	settings: Settings,
+	unread?: UnreadTracker,
+	mask?: MaskState,
+): void {
 	const cfg = settings.anchor;
 	if (!cfg.enabled) return;
 
@@ -76,19 +146,32 @@ export function registerAnchor(pi: ExtensionAPI, settings: Settings, unread?: Un
 		});
 	}
 
+	// The anchor is appended to the newest tool result and kept there on later requests, so the
+	// prompt stays append-only and llama.cpp reuses its cache. A fresh anchor at the very end of
+	// every request would make the server reprocess the previous reply each time.
+	const placements = new AnchorPlacements();
+	pi.on("session_start", () => placements.clear());
+	pi.on("session_compact", () => placements.clear());
+
 	pi.on("context", (event, ctx) => {
-		const maxChars = charsFor(windowFor(settings, ctx.model) * cfg.maxFraction);
-		const text = buildAnchor(event.messages, {
-			maxChars,
-			planTool: cfg.planTool,
-			unread: unread ? unreadLine(unread.list()) : undefined,
-		});
-		if (!text) return undefined;
-		const anchor = {
-			role: "user" as const,
-			content: [{ type: "text" as const, text }],
-			timestamp: Date.now(),
-		};
-		return { messages: [...event.messages, anchor] };
+		const messages = event.messages as unknown as ToolResultLike[];
+		const last = messages.at(-1);
+		if (last?.role === "toolResult" && last.toolCallId) {
+			const window = windowFor(settings, ctx.model);
+			if (contextTokens(event.messages) >= cfg.minFill * window) {
+				const text = buildAnchor(event.messages, {
+					maxChars: charsFor(window * cfg.maxFraction),
+					planTool: cfg.planTool,
+					unread: unread ? unreadLine(unread.list()) : undefined,
+					taskChars: cfg.taskChars,
+					// The anchor sits right after the newest result, so an error there is already in view.
+					lastError: false,
+				});
+				const turns = messages.filter((m) => m.role === "assistant").length;
+				if (text) placements.offer(last.toolCallId, text, turns, cfg.refreshTurns);
+			}
+		}
+		const out = placements.apply(messages, mask?.boundary ?? 0);
+		return out ? { messages: out as unknown as typeof event.messages } : undefined;
 	});
 }

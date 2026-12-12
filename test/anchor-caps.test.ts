@@ -141,17 +141,12 @@ describe("buildAnchor", () => {
 });
 
 describe("anchor hook and plan tool", () => {
-	it("appends the anchor as the last message, sized from the window", async () => {
+	it("adds nothing when the request ends with the user's message", async () => {
 		const pi = fakePi();
-		registerAnchor(pi.api, DEFAULT_SETTINGS);
+		registerAnchor(pi.api, mergeSettings(DEFAULT_SETTINGS, { anchor: { minFill: 0 } }));
 		const msgs: Msg[] = [{ role: "user", content: "x".repeat(20000) }];
 		const out = await runContext(pi, msgs, { model: { id: "m", contextWindow: 10000 } });
-		expect(out).toHaveLength(2);
-		const anchor = out[1] as Msg;
-		expect(isAnchor(anchor)).toBe(true);
-		// 5% of 10,000 tokens at 4 characters each = 2,000 characters.
-		expect(((anchor.content as { text: string }[])[0]?.text ?? "").length).toBeLessThanOrEqual(2000);
-		expect(msgs).toHaveLength(1);
+		expect(out).toBe(msgs);
 	});
 
 	it("registers the plan tool, which saves steps and rejects an empty plan", async () => {

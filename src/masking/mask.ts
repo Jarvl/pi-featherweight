@@ -12,6 +12,13 @@ export interface MaskOptions {
 	minChars: number;
 	/** Tool names whose results are never masked. */
 	keepTools: ReadonlySet<string>;
+	/** Also drop the thinking of masked turns. */
+	stripThinking?: boolean;
+	/**
+	 * Mask turns before this index instead of the turn-count boundary. Fill-based masking picks
+	 * it (see `planBoundary`).
+	 */
+	boundary?: number;
 }
 
 /**
@@ -32,6 +39,11 @@ interface MessageLike {
 	toolName?: string;
 	isError?: boolean;
 }
+
+export const PLACEHOLDER_PREFIXES = [
+	"[Output hidden to save context",
+	"[Error output hidden to save context",
+];
 
 export interface HiddenOutput {
 	toolCallId: string;
@@ -83,14 +95,25 @@ export function maskMessages<M extends MessageLike>(
 	messages: readonly M[],
 	opts: MaskOptions,
 	save: (toolCallId: string, text: string) => string | undefined,
-): { messages: M[]; changed: boolean; boundary: number; hidden: HiddenOutput[] } {
-	const boundary = maskBoundary(countAssistantTurns(messages), opts.keepTurns, opts.batchTurns);
+): { messages: M[]; changed: boolean; boundary: number; hidden: HiddenOutput[]; thinkingChars: number } {
+	const boundary =
+		opts.boundary ?? maskBoundary(countAssistantTurns(messages), opts.keepTurns, opts.batchTurns);
 	const hidden: HiddenOutput[] = [];
-	if (boundary === 0) return { messages: [...messages], changed: false, boundary, hidden };
+	let thinkingChars = 0;
+	if (boundary === 0) return { messages: [...messages], changed: false, boundary, hidden, thinkingChars };
 
 	let turn = -1;
 	const out = messages.map((m) => {
-		if (m.role === "assistant") turn++;
+		if (m.role === "assistant") {
+			turn++;
+			if (!opts.stripThinking || turn >= boundary || !Array.isArray(m.content)) return m;
+			const parts = m.content as { type?: string; thinking?: unknown }[];
+			const kept = parts.filter((p) => p?.type !== "thinking");
+			if (kept.length === parts.length) return m;
+			for (const p of parts)
+				if (p?.type === "thinking" && typeof p.thinking === "string") thinkingChars += p.thinking.length;
+			return { ...m, content: kept };
+		}
 		if (m.role !== "toolResult" || turn < 0 || turn >= boundary) return m;
 		const toolName = m.toolName ?? "tool";
 		if (opts.keepTools.has(toolName)) return m;
@@ -101,5 +124,64 @@ export function maskMessages<M extends MessageLike>(
 		hidden.push({ toolCallId: id, toolName, text, savedChars: Math.max(0, text.length - note.length) });
 		return { ...m, content: [{ type: "text", text: note }] };
 	});
-	return { messages: out, changed: hidden.length > 0, boundary, hidden };
+	return { messages: out, changed: hidden.length > 0 || thinkingChars > 0, boundary, hidden, thinkingChars };
+}
+
+/** Whether a tool result's text is a masking placeholder. */
+export function isPlaceholder(text: string): boolean {
+	return PLACEHOLDER_PREFIXES.some((p) => text.startsWith(p));
+}
+
+/**
+ * Tokens that masking turns `from` to `to` (exclusive) would remove: their maskable tool output
+ * and, with `stripThinking`, their thinking. Estimated at 4 characters per token.
+ */
+export function savingsByTurn(messages: readonly MessageLike[], opts: MaskOptions): number[] {
+	const out: number[] = [];
+	let turn = -1;
+	for (const m of messages) {
+		if (m.role === "assistant") {
+			turn++;
+			out[turn] = 0;
+			if (opts.stripThinking && Array.isArray(m.content))
+				for (const p of m.content as { type?: string; thinking?: unknown }[])
+					if (p?.type === "thinking" && typeof p.thinking === "string") out[turn] += p.thinking.length / 4;
+			continue;
+		}
+		if (m.role !== "toolResult" || turn < 0) continue;
+		if (opts.keepTools.has(m.toolName ?? "tool")) continue;
+		const { text, images } = resultText(m.content);
+		if (isPlaceholder(text) || (text.length < opts.minChars && images === 0)) continue;
+		out[turn] += Math.max(0, text.length - 120) / 4;
+	}
+	return out;
+}
+
+/**
+ * The boundary fill-based masking should move to, or `current` when no batch is due.
+ *
+ * A batch is due when the context is past `start` of the window and turns older than
+ * `keepTurns` are still unmasked. It masks the fewest turns that bring the context down to
+ * `target`, or every old turn if that is not enough.
+ */
+export function planBoundary(args: {
+	current: number;
+	assistantTurns: number;
+	keepTurns: number;
+	tokens: number;
+	window: number;
+	start: number;
+	target: number;
+	savings: readonly number[];
+}): number {
+	const max = Math.max(0, args.assistantTurns - Math.max(0, args.keepTurns));
+	if (max <= args.current || args.tokens < args.start * args.window) return args.current;
+	const goal = args.target * args.window;
+	let tokens = args.tokens;
+	let b = args.current;
+	while (b < max && tokens > goal) {
+		tokens -= args.savings[b] ?? 0;
+		b++;
+	}
+	return b;
 }

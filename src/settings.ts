@@ -105,9 +105,22 @@ export interface LoopGuardSettings {
 
 export interface MaskingSettings {
 	enabled: boolean;
+	/**
+	 * What starts a batch. "fill": the context passing `startFraction` of the window; the batch
+	 * masks enough old turns to bring it down to `targetFraction`. "turns": every `batchTurns`
+	 * turns once more than `keepTurns` turns exist. Each batch makes the server reprocess most of
+	 * the prompt, so "fill" batches rarely and only when the space is needed.
+	 */
+	trigger: "fill" | "turns";
+	/** Fill trigger: start a batch once the context passes this fraction of the window. */
+	startFraction: number;
+	/** Fill trigger: a batch masks old turns until the context is estimated below this fraction. */
+	targetFraction: number;
+	/** Drop the thinking of masked turns too. Thinking is usually most of the history. */
+	stripThinking: boolean;
 	/** Tool output from this many most recent turns stays whole. A model can override it. */
 	keepTurns: number;
-	/** Older turns are masked this many at a time, so the prompt is rebuilt once per batch. */
+	/** Turns trigger: older turns are masked this many at a time. */
 	batchTurns: number;
 	/** Outputs shorter than this many characters are never masked. */
 	minChars: number;
@@ -118,8 +131,17 @@ export interface MaskingSettings {
 }
 
 export interface AnchorSettings {
-	/** Adds the tail anchor (task, plan, last error) to the end of every request. */
+	/**
+	 * Adds the tail anchor (task, plan, unread ranges) after the newest tool result. It stays in
+	 * place on later requests, so it is cached like the rest of the prompt.
+	 */
 	enabled: boolean;
+	/** Add an anchor only once the context passes this fraction of the window. 0: from the start. */
+	minFill: number;
+	/** Add a new anchor when its text changes, or when this many turns passed since the last one. */
+	refreshTurns: number;
+	/** Most characters of the task the anchor repeats. 0: as many as the anchor budget allows. */
+	taskChars: number;
 	/** Most of the context window the anchor may use. */
 	maxFraction: number;
 	/** Registers the `plan` tool the model uses to keep the anchor's plan. */
@@ -136,8 +158,21 @@ export interface CapSettings {
 	fileMap: boolean;
 }
 
+export interface ThinkingSettings {
+	/**
+	 * Most thinking tokens per reply, sent as `field` in each request. 0 sends nothing. The server
+	 * must support the field (llama.cpp: `thinking_budget_tokens`); unknown fields are ignored.
+	 * A model's `thinkingBudget` overrides it.
+	 */
+	budget: number;
+	/** Request field that carries the budget. */
+	field: string;
+}
+
 /** Settings that depend on the active model, keyed by model id under `models`. */
 export interface ModelSettings {
+	/** Overrides thinking.budget for this model. */
+	thinkingBudget?: number;
 	/** Overrides the context window reported by pi's models.json. */
 	contextWindow?: number;
 	/** Overrides masking.keepTurns for this model. */
@@ -154,6 +189,7 @@ export interface Settings {
 	gate: GateSettings;
 	repair: RepairSettings;
 	loopGuard: LoopGuardSettings;
+	thinking: ThinkingSettings;
 	/** Defaults applied to every model. */
 	modelDefaults: ModelSettings;
 	/** Per-model overrides, keyed by model id (for example "qwen3.5-9b"). */
@@ -207,6 +243,10 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	masking: {
 		enabled: true,
+		trigger: "fill",
+		startFraction: 0.5,
+		targetFraction: 0.3,
+		stripThinking: true,
 		keepTurns: 10,
 		batchTurns: 5,
 		minChars: 300,
@@ -215,6 +255,9 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	anchor: {
 		enabled: true,
+		minFill: 0.4,
+		refreshTurns: 8,
+		taskChars: 1500,
 		maxFraction: 0.05,
 		planTool: true,
 	},
@@ -223,6 +266,10 @@ export const DEFAULT_SETTINGS: Settings = {
 		toolOutputFraction: 0.15,
 		contextFilesFraction: 0.03,
 		fileMap: true,
+	},
+	thinking: {
+		budget: 0,
+		field: "thinking_budget_tokens",
 	},
 	modelDefaults: {},
 	models: {},
