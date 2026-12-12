@@ -345,7 +345,7 @@ describe("loop guard", () => {
 		const notify = vi.fn();
 		const ctx = { hasUI: true, ui: { notify } };
 		let id = 0;
-		const call = async (toolName: string, input: unknown) => {
+		const call = async (toolName: string, input: unknown, result = { text: "out", isError: false }) => {
 			const toolCallId = `c${++id}`;
 			const [h] = pi.handlers.get("tool_call") ?? [];
 			const blocked = (await h?.({ toolName, toolCallId, input }, ctx)) as
@@ -353,9 +353,16 @@ describe("loop guard", () => {
 				| undefined;
 			if (blocked) return blocked;
 			const [r] = pi.handlers.get("tool_result") ?? [];
-			return (await r?.({ toolName, toolCallId, input, content: [{ type: "text", text: "out" }] }, ctx)) as
-				| { content: { text: string }[] }
-				| undefined;
+			return (await r?.(
+				{
+					toolName,
+					toolCallId,
+					input,
+					content: [{ type: "text", text: result.text }],
+					isError: result.isError,
+				},
+				ctx,
+			)) as { content: { text: string }[] } | undefined;
 		};
 		return { pi, events, call, notify };
 	}
@@ -382,6 +389,53 @@ describe("loop guard", () => {
 		await pi.emit("before_agent_start", {});
 		expect(await call("bash", { command: "npm test" })).toBeUndefined();
 		for (let i = 0; i < 4; i++) expect(await call("plan", { steps: [] })).toBeUndefined();
+	});
+
+	it("points a failed repeat at a way out instead of the earlier result", async () => {
+		const { call, events } = setup();
+		const missing = {
+			text: "ENOENT: no such file or directory, access '/testbed/db/migrations/serializer.py'",
+			isError: true,
+		};
+		const input = { path: "/testbed/db/migrations/serializer.py" };
+		expect(await call("read", input, missing)).toBeUndefined();
+		const second = (await call("read", input, missing)) as { content: { text: string }[] };
+		const reminder = second.content.at(-1)?.text ?? "";
+		expect(reminder).toContain("failed the same way before");
+		expect(reminder).toContain("Use find or ls");
+		expect(reminder).not.toContain("Use it");
+		const blocked = (await call("read", input, missing)) as { block: boolean; reason: string };
+		expect(blocked.reason).toContain("already failed 2 times");
+		expect(blocked.reason).toContain("Use find or ls");
+		expect(blocked.reason).not.toContain("earlier result");
+		expect(events.map((e) => e.kind)).toEqual(["repeat_warn", "repeat_block"]);
+	});
+
+	it("gives a generic way out for other failures, and treats failing shell commands as results", async () => {
+		const { call } = setup();
+		const notFound = { text: "Could not find the exact text in src/a.ts", isError: true };
+		const edit = { path: "src/a.ts", edits: [{ oldText: "x", newText: "y" }] };
+		await call("edit", edit, notFound);
+		const second = (await call("edit", edit, notFound)) as { content: { text: string }[] };
+		expect(second.content.at(-1)?.text).toContain("change the arguments or try a different approach");
+		// grep finding nothing exits 1: still a valid result to reuse.
+		const nothing = { text: "(no output)\n\nCommand exited with code 1", isError: true };
+		await call("bash", { command: "grep -n foo a.ts" }, nothing);
+		const again = (await call("bash", { command: "grep -n foo a.ts" }, nothing)) as {
+			content: { text: string }[];
+		};
+		expect(again.content.at(-1)?.text).toContain("Use it, or try something different");
+		const blocked = (await call("bash", { command: "grep -n foo a.ts" })) as { reason: string };
+		expect(blocked.reason).toContain("Use the earlier result");
+	});
+
+	it("goes back to the usual messages once the call succeeds", async () => {
+		const { call } = setup();
+		await call("read", { path: "a" }, { text: "ENOENT: no such file", isError: true });
+		const ok = (await call("read", { path: "a" })) as { content: { text: string }[] };
+		expect(ok.content.at(-1)?.text).toContain("Use it, or try something different");
+		const blocked = (await call("read", { path: "a" })) as { reason: string };
+		expect(blocked.reason).toContain("Use the earlier result");
 	});
 
 	it("keys arguments in any order", () => {

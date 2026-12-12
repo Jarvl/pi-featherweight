@@ -7,7 +7,9 @@
  *   rejects. pi reports the last two without calling `tool_result`, so they are added in
  *   `message_end`.
  * - Loop guard: the same call with the same arguments and no edit since gets a reminder, then is
- *   blocked, and the run stops after repeated blocks.
+ *   blocked, and the run stops after repeated blocks. When the repeated call failed (a read of a
+ *   missing path, an edit whose text isn't there), the messages point at a fix instead of the
+ *   earlier result; a shell command that exits non-zero counts as a result, not a failure.
  */
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -218,6 +220,16 @@ export function stableKey(value: unknown): string {
 	return JSON.stringify(value) ?? "null";
 }
 
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
+const MISSING = /ENOENT|no such file|not found|does not exist|cannot find|can't find/i;
+
+/** What to do instead of repeating a call that failed, from its error text. */
+export function failedRepeatHint(error: string): string {
+	return MISSING.test(error)
+		? "The path doesn't exist. Use find or ls to locate the file, then call it with the right path."
+		: "Read the error, then change the arguments or try a different approach.";
+}
+
 export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
 	const cfg = settings.loopGuard;
 	if (!cfg.enabled) return;
@@ -225,10 +237,15 @@ export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: Ev
 	let gen = 0;
 	let blocks = 0;
 	const warned = new Set<string>();
+	// Calls by id, and the error text of calls whose last run failed, by call key.
+	const keys = new Map<string, string>();
+	let failed = new Map<string, string>();
 	const reset = () => {
 		seen = new Map();
+		failed = new Map();
 		blocks = 0;
 		warned.clear();
+		keys.clear();
 	};
 	pi.on("session_start", reset);
 	pi.on("before_agent_start", reset);
@@ -243,6 +260,8 @@ export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: Ev
 		const prev = seen.get(key);
 		const n = prev && prev.gen === gen ? prev.n + 1 : 1;
 		seen.set(key, { n, gen });
+		keys.set(event.toolCallId, key);
+		const error = failed.get(key);
 		if (n >= cfg.blockAt) {
 			blocks++;
 			if (blocks >= cfg.stopAfterBlocks) {
@@ -254,14 +273,17 @@ export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: Ev
 					);
 				return {
 					block: true,
-					reason: `Blocked again: ${event.toolName} with these arguments already ran ${n - 1} times with no edit since. The run is stopping; tell the user where you are stuck.`,
+					reason: `Blocked again: ${event.toolName} with these arguments already ran ${n - 1} times with no edit since${error === undefined ? "" : ", failing each time"}. The run is stopping; tell the user where you are stuck.`,
 					terminate: true,
 				};
 			}
 			bus?.emit("repair", { kind: "repeat_block", tool: event.toolName });
 			return {
 				block: true,
-				reason: `Blocked: ${event.toolName} with these exact arguments already ran ${n - 1} times with no edit since, so it would return the same result. Use the earlier result, or try a different approach.`,
+				reason:
+					error === undefined
+						? `Blocked: ${event.toolName} with these exact arguments already ran ${n - 1} times with no edit since, so it would return the same result. Use the earlier result, or try a different approach.`
+						: `Blocked: ${event.toolName} with these exact arguments already failed ${n - 1} times with no edit since, so it would fail the same way. ${failedRepeatHint(error)}`,
 			};
 		}
 		if (n >= cfg.warnAt) {
@@ -272,8 +294,21 @@ export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: Ev
 	});
 
 	pi.on("tool_result", (event) => {
+		const key = keys.get(event.toolCallId);
+		keys.delete(event.toolCallId);
+		// A shell command that exits non-zero can be the answer (grep finding nothing), so its
+		// repeats keep the usual "same result" messages.
+		const error = event.isError && !SHELL_TOOLS.has(event.toolName) ? textOf(event.content) : undefined;
+		if (key !== undefined) {
+			if (error === undefined) failed.delete(key);
+			else failed.set(key, error);
+		}
 		if (!warned.delete(event.toolCallId)) return undefined;
-		const text = `Reminder: you already made this exact ${event.toolName} call earlier with no edit since, so this result is the same as before. Use it, or try something different; the next identical call will be blocked.`;
+		// "Use it" only makes sense for a result that worked.
+		const text =
+			error === undefined
+				? `Reminder: you already made this exact ${event.toolName} call earlier with no edit since, so this result is the same as before. Use it, or try something different; the next identical call will be blocked.`
+				: `Reminder: this exact ${event.toolName} call failed the same way before. ${failedRepeatHint(error)} The next identical call will be blocked.`;
 		return { content: [...event.content, { type: "text", text } as Text] };
 	});
 }
