@@ -32,10 +32,7 @@ describe("check detection", () => {
 		expect(detectChecks(dir)).toEqual({ checks: [], source: "none" });
 		put("AGENTS.md", "# Notes\n\ncompletion-checks:\n- npm run lint\n- `npm test -- --run`\n\nOther text\n");
 		expect(detectChecks(dir)).toEqual({
-			checks: [
-				{ kind: "custom", command: "npm run lint" },
-				{ kind: "custom", command: "npm test -- --run" },
-			],
+			checks: [{ command: "npm run lint" }, { command: "npm test -- --run" }],
 			source: "agents",
 		});
 		put("AGENTS.md", "completion-checks: none\n");
@@ -89,10 +86,7 @@ describe("gate hook", () => {
 			run,
 			fingerprint: async () => tree,
 			detect: () => ({
-				checks: [
-					{ kind: "custom", command: "npm run typecheck" },
-					{ kind: "custom", command: "npm test" },
-				],
+				checks: [{ command: "npm run typecheck" }, { command: "npm test" }],
 				source: "agents",
 			}),
 		});

@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Check {
-	kind: "custom";
 	command: string;
 }
 
@@ -42,7 +41,7 @@ export function parseAgentsBlock(text: string): Check[] | "none" | undefined {
 			if (line.trim() === "" && checks.length === 0) continue;
 			break;
 		}
-		checks.push({ kind: "custom", command: m[1] });
+		checks.push({ command: m[1] });
 	}
 	return checks;
 }
