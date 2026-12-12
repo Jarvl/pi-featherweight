@@ -145,9 +145,7 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "loopGuard": {
     "enabled": true,
-    "warnAt": 2,
-    "blockAt": 3,
-    "stopAfterBlocks": 3
+    "stopAt": 8
   },
   "models": {
     "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
@@ -210,7 +208,7 @@ Tool-call repair checks every `edit` and `write`. After an edit, if the last (or
 <details>
 <summary><b>Loop guard</b> &nbsp;<code>loopGuard</code></summary>
 
-The loop guard watches for the same tool called with the same arguments, in one prompt, with no successful `edit` or `write` since. The `warnAt`th such call gets a reminder, calls from `blockAt` on are blocked, and after `stopAfterBlocks` blocked calls the run stops with a warning. `plan` has its own guard.
+The loop guard is a last resort against runaway loops. Repeated calls run normally and the model sees each real result, since a file or the system may have changed in between. Only when the same tool is called with the same arguments `stopAt` times in a row, with no other call in between, does the run stop with a warning. `plan` has its own guard.
 
 </details>
 
