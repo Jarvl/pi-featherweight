@@ -104,7 +104,7 @@ export function runPi(
 			},
 			exit: settle,
 			fail(error) {
-				stderr = (stderr ? `${stderr}\n` : "") + error.message;
+				stderr = ((stderr ? `${stderr}\n` : "") + error.message).slice(-4000);
 				settle(null);
 			},
 		});
@@ -114,30 +114,40 @@ export function runPi(
 // ---------- where pi runs ----------
 
 /** Starts a command, never through a shell, and reports its output. */
-function spawned(cmd: string, args: string[], output: PiOutput, cwd?: string, hint = "") {
-	const child = spawn(cmd, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+function spawned(
+	cmd: string,
+	args: string[],
+	output: PiOutput,
+	at: { cwd?: string; failure?: (reason: string) => string } = {},
+) {
+	const failure = at.failure ?? ((reason) => `Could not start ${cmd}: ${reason}.`);
+	const child = spawn(cmd, args, { cwd: at.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"] });
 	child.stdout.setEncoding("utf8").on("data", (d: string) => output.stdout(d));
 	child.stderr.setEncoding("utf8").on("data", (d: string) => output.stderr(d));
-	child.on("error", (err) => output.fail(new Error(`Could not start ${cmd}: ${err.message}.${hint}`)));
+	// Only a child that never started has no pid. Any later error (a kill that failed, say)
+	// leaves it running, and its close still ends the run.
+	child.on("error", (err) => {
+		if (child.pid === undefined) output.fail(new Error(failure(err.message)));
+	});
 	child.on("close", (code) => output.exit(code));
 	return child;
 }
 
 /**
  * pi as a local process in `cwd`. `command` turns pi's arguments into the command to spawn, and
- * `hint` is added to the message when it cannot be started.
+ * `failure` words the message when it cannot be started.
  */
 export function localPi(options: {
 	command: (args: string[]) => [string, string[]];
 	cwd: string;
 	featherweight: string;
-	hint?: string;
+	failure?: (reason: string) => string;
 }): PiHost {
 	return {
 		featherweight: options.featherweight,
 		start(args, output) {
 			const [cmd, cmdArgs] = options.command(args);
-			return spawned(cmd, cmdArgs, output, options.cwd, options.hint);
+			return spawned(cmd, cmdArgs, output, options);
 		},
 	};
 }

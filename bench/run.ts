@@ -376,7 +376,7 @@ async function runOne(r: PlannedRun, lane: string): Promise<void> {
 		command: piSpawnArgs,
 		cwd: dir,
 		featherweight: fwEntry,
-		hint: " Pass --pi <path to pi or its launcher .js>.",
+		failure: (reason) => `Could not start ${piCmd}: ${reason}. Pass --pi <path to pi or its launcher .js>.`,
 	});
 	const ran = await runPi(host, { model, setup: r.setup, prompt: task.prompt, timeoutMs });
 	const ended = Date.now();
