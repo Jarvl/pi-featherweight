@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CHARS_PER_TOKEN, charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.ts";
+import { charsForTokens, type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import {
@@ -104,7 +104,8 @@ export function registerCaps(
 			return undefined;
 		}
 		const images = event.content.filter((p) => p.type !== "text");
-		const charsPerToken = fit ? full.length / Math.max(1, fit.fromTokens) : CHARS_PER_TOKEN;
+		// With a real count, sizes follow this text's own characters per token; otherwise the estimate.
+		const charsPerToken = fit ? full.length / Math.max(1, fit.fromTokens) : undefined;
 		const report = (toChars: number, toTokens?: number) =>
 			bus?.emit("cap", {
 				tool: event.toolName,
@@ -120,9 +121,11 @@ export function registerCaps(
 			const map = buildFileMap({
 				path: readPath,
 				text: fileText,
-				tokens: Math.round(fileText.length / charsPerToken),
+				tokens: charsPerToken ? Math.round(fileText.length / charsPerToken) : tokensForChars(fileText.length),
 				capTokens: maxTokens,
-				maxChars: Math.floor(maxTokens * charsPerToken * 0.5),
+				maxChars: charsPerToken
+					? Math.floor(maxTokens * charsPerToken * 0.5)
+					: charsForTokens(maxTokens * 0.5),
 			});
 			unread.markUnread(readPath, cwd, map.shownTo + 1, map.totalLines);
 			report(map.text.length);

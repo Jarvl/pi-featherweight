@@ -15,7 +15,7 @@ export type { CountTokens, RequestAuth, TokenModel } from "./tokenize.ts";
 export const DEFAULT_WINDOW = 32768;
 
 /** The estimate used where text is not counted. */
-export const CHARS_PER_TOKEN = 4;
+const CHARS_PER_TOKEN = 4;
 
 /** Estimated tokens in `chars` characters, rounded up. */
 export const tokensForChars = (chars: number) => Math.ceil(Math.max(0, chars) / CHARS_PER_TOKEN);
