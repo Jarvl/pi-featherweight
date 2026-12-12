@@ -7,6 +7,7 @@
  */
 
 import { tokensForChars } from "../budget/index.ts";
+import { isPlaceholder, type Message, PLACEHOLDER_START, textOf, turnCount } from "../transcript.ts";
 
 export interface MaskOptions {
 	keepTurns: number;
@@ -34,19 +35,6 @@ export function maskBoundary(assistantTurns: number, keepTurns: number, batchTur
 	return Math.floor(old / step) * step;
 }
 
-interface MessageLike {
-	role: string;
-	content?: unknown;
-	toolCallId?: string;
-	toolName?: string;
-	isError?: boolean;
-}
-
-export const PLACEHOLDER_PREFIXES = [
-	"[Output hidden to save context",
-	"[Error output hidden to save context",
-];
-
 export interface HiddenOutput {
 	toolCallId: string;
 	toolName: string;
@@ -55,20 +43,12 @@ export interface HiddenOutput {
 	savedChars: number;
 }
 
-export function countAssistantTurns(messages: readonly MessageLike[]): number {
-	return messages.filter((m) => m.role === "assistant").length;
-}
-
+/** A tool result's text and how many images it carries. */
 export function resultText(content: unknown): { text: string; images: number } {
-	if (typeof content === "string") return { text: content, images: 0 };
-	if (!Array.isArray(content)) return { text: "", images: 0 };
-	let text = "";
-	let images = 0;
-	for (const part of content as { type?: string; text?: unknown }[]) {
-		if (part?.type === "text" && typeof part.text === "string") text += (text ? "\n" : "") + part.text;
-		else if (part?.type === "image") images++;
-	}
-	return { text, images };
+	const images = Array.isArray(content)
+		? (content as { type?: string }[]).filter((p) => p?.type === "image").length
+		: 0;
+	return { text: textOf(content), images };
 }
 
 export function placeholder(
@@ -84,22 +64,21 @@ export function placeholder(
 	]
 		.filter(Boolean)
 		.join(", ");
-	const kind = isError ? "Error output" : "Output";
+	const start = isError ? PLACEHOLDER_START.error : PLACEHOLDER_START.output;
 	const where = savedPath ? ` Full text saved to ${savedPath}; read that file if you need it again.` : "";
-	return `[${kind} hidden to save context (${what}).${where}]`;
+	return `${start} (${what}).${where}]`;
 }
 
 /**
  * Returns a copy of `messages` with old tool output replaced, or `changed: false` when nothing
  * qualifies. `save` stores the full text and returns where it went.
  */
-export function maskMessages<M extends MessageLike>(
+export function maskMessages<M extends Message>(
 	messages: readonly M[],
 	opts: MaskOptions,
 	save: (toolCallId: string, text: string) => string | undefined,
 ): { messages: M[]; changed: boolean; boundary: number; hidden: HiddenOutput[]; thinkingChars: number } {
-	const boundary =
-		opts.boundary ?? maskBoundary(countAssistantTurns(messages), opts.keepTurns, opts.batchTurns);
+	const boundary = opts.boundary ?? maskBoundary(turnCount(messages), opts.keepTurns, opts.batchTurns);
 	const hidden: HiddenOutput[] = [];
 	let thinkingChars = 0;
 	if (boundary === 0) return { messages: [...messages], changed: false, boundary, hidden, thinkingChars };
@@ -129,16 +108,11 @@ export function maskMessages<M extends MessageLike>(
 	return { messages: out, changed: hidden.length > 0 || thinkingChars > 0, boundary, hidden, thinkingChars };
 }
 
-/** Whether a tool result's text is a masking placeholder. */
-export function isPlaceholder(text: string): boolean {
-	return PLACEHOLDER_PREFIXES.some((p) => text.startsWith(p));
-}
-
 /**
  * Tokens that masking turns `from` to `to` (exclusive) would remove: their maskable tool output
  * and, with `stripThinking`, their thinking, estimated from characters.
  */
-export function savingsByTurn(messages: readonly MessageLike[], opts: MaskOptions): number[] {
+export function savingsByTurn(messages: readonly Message[], opts: MaskOptions): number[] {
 	// Characters are summed per Turn and rounded once, so a Turn's estimate is off by under a token.
 	const out: number[] = [];
 	let turn = -1;

@@ -7,8 +7,8 @@
  * the other slots share the rest in proportion to their characters.
  */
 
-import { isAnchor, isAnchorPart } from "../anchor/anchor.ts";
 import { tokensForChars } from "../budget/index.ts";
+import { isAnchor, isAnchorPart, type Message } from "../transcript.ts";
 
 export type SlotName = "system" | "tools" | "turns" | "anchor";
 /** `anchor` is absent in records written before the tail anchor existed. */
@@ -16,9 +16,8 @@ export type SlotSizes = Record<Exclude<SlotName, "anchor">, number> & { anchor?:
 
 const NAMES: SlotName[] = ["system", "tools", "turns", "anchor"];
 
-interface MessageLike {
-	role?: string;
-	content?: unknown;
+/** A message of a Request as the `context_with_system` hook sees it, system prompt included. */
+interface RequestMessage extends Partial<Message> {
 	sections?: Record<string, string | null>;
 	toolsAdded?: unknown[];
 }
@@ -46,7 +45,7 @@ function textLength(content: unknown): number {
 export function measureSlots(messages: readonly unknown[]): SlotSizes {
 	const sizes: Required<SlotSizes> = { system: 0, tools: 0, turns: 0, anchor: 0 };
 	for (const raw of messages) {
-		const msg = (raw ?? {}) as MessageLike;
+		const msg = (raw ?? {}) as RequestMessage;
 		if (msg.role === "system") {
 			sizes.system += textLength(msg.content);
 			for (const section of Object.values(msg.sections ?? {})) {
@@ -75,7 +74,7 @@ export function fixedTexts(messages: readonly unknown[]): Record<ExactSlot, stri
 	let system = "";
 	let tools = "";
 	for (const raw of messages) {
-		const msg = (raw ?? {}) as MessageLike;
+		const msg = (raw ?? {}) as RequestMessage;
 		if (msg.role !== "system") continue;
 		const c = msg.content;
 		if (typeof c === "string") system += c;

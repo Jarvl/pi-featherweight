@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { PLAN_TOOL_NAME } from "./transcript.ts";
 
 /** Root folder for everything pi-featherweight writes on the user's machine. */
 export const DATA_DIR = join(homedir(), ".pi", "featherweight");
@@ -201,7 +202,7 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	},
 	tools: {
 		enabled: true,
-		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "plan"],
+		allow: ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", PLAN_TOOL_NAME],
 		maxLoad: 3,
 		maxResults: 6,
 		minRelativeScore: 0.25,

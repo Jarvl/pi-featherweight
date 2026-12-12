@@ -11,10 +11,7 @@ import {
 	cleanBody,
 	clipTranscript,
 	filesTouched,
-	latestRequest,
 	mayHaveChanged,
-	notePlan,
-	noteTask,
 	pendingCalls,
 	signature,
 	toolsInUse,
@@ -22,6 +19,7 @@ import {
 } from "../src/handoff/note.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
+import { notePlan, noteTask } from "../src/transcript.ts";
 import { fakePi } from "./fake-pi.ts";
 
 type Msg = Record<string, unknown> & { role: string };
@@ -60,12 +58,6 @@ describe("note parts", () => {
 		]);
 		expect(note).toContain("Files changed: b.ts\nFiles read: a.ts");
 		expect(note).toContain("Tools in use (call them directly):\nmcp__docs__query(query, limit?)");
-	});
-
-	it("finds the latest request, skipping anchors", () => {
-		expect(
-			latestRequest([user("first"), user("second"), user("<task_anchor>\nTask: x\n</task_anchor>")]),
-		).toBe("second");
 	});
 
 	it("lists files read and changed by successful calls, newest first", () => {
