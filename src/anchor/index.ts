@@ -2,10 +2,11 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { tokenBudget } from "../budget/index.ts";
 import { type UnreadTracker, unreadLine } from "../caps/unread.ts";
 import { contextTokens } from "../fill.ts";
 import type { MaskState } from "../masking/state.ts";
-import { charsFor, type Settings, windowFor } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import { buildAnchor, PLAN_TOOL_NAME, parsePlan } from "./anchor.ts";
 
 export const PLAN_DESCRIPTION =
@@ -157,10 +158,10 @@ export function registerAnchor(
 		const messages = event.messages as unknown as ToolResultLike[];
 		const last = messages.at(-1);
 		if (last?.role === "toolResult" && last.toolCallId) {
-			const window = windowFor(settings, ctx.model);
-			if (contextTokens(event.messages) >= cfg.minFill * window) {
+			const budget = tokenBudget(settings, ctx);
+			if (contextTokens(event.messages) >= cfg.minFill * budget.window) {
 				const text = buildAnchor(event.messages, {
-					maxChars: charsFor(window * cfg.maxFraction),
+					maxChars: budget.chars(cfg.maxFraction),
 					planTool: cfg.planTool,
 					unread: unread ? unreadLine(unread.list()) : undefined,
 					taskChars: cfg.taskChars,

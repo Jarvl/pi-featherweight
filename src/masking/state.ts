@@ -5,7 +5,8 @@
  * masked turns.
  */
 
-import { type Settings, settingsForModel, windowFor } from "../settings.ts";
+import { tokenBudget } from "../budget/index.ts";
+import { type Settings, settingsForModel } from "../settings.ts";
 
 /** Turns kept whole for the active model. */
 export function keepTurnsFor(settings: Settings, modelId: string | undefined): number {
@@ -41,6 +42,6 @@ export class MaskState {
 		if (!cfg.enabled || cfg.trigger !== "fill") return false;
 		if (assistantTurns <= this.movedAt) return false;
 		const max = assistantTurns - Math.max(0, keepTurnsFor(settings, model?.id));
-		return max > this.boundary && tokens >= cfg.startFraction * windowFor(settings, model);
+		return max > this.boundary && tokens >= cfg.startFraction * tokenBudget(settings, { model }).window;
 	}
 }

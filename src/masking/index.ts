@@ -6,9 +6,10 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { contextTokens } from "../fill.ts";
-import { type Settings, windowFor } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import { CATALOG_TOOL_NAME } from "../tools/catalog.ts";
 import { countAssistantTurns, maskMessages, planBoundary, savingsByTurn } from "./mask.ts";
 import { keepTurnsFor, MaskState } from "./state.ts";
@@ -100,7 +101,7 @@ export function registerMasking(
 					assistantTurns: turns,
 					keepTurns,
 					tokens,
-					window: windowFor(settings, ctx.model),
+					window: tokenBudget(settings, ctx).window,
 					start: cfg.startFraction,
 					target: cfg.targetFraction,
 					savings: savingsByTurn(event.messages, opts),

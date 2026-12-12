@@ -6,6 +6,8 @@
  * a follow-up) are estimated at 4 characters per token. Without any usage, everything is estimated.
  */
 
+import { tokensForChars } from "./budget/index.ts";
+
 interface UsageLike {
 	input?: number;
 	output?: number;
@@ -44,8 +46,6 @@ export function messageChars(message: MessageLike): number {
 	}
 	return n;
 }
-
-export const tokensForChars = (chars: number) => Math.ceil(chars / 4);
 
 /** Tokens recorded for an assistant reply's prompt plus the reply, or undefined without usage. */
 export function usageTokens(message: MessageLike): number | undefined {

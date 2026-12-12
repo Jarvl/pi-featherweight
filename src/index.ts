@@ -8,7 +8,8 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerAnchor } from "./anchor/index.ts";
-import { type CapsOptions, registerCaps } from "./caps/index.ts";
+import type { MakeCounter } from "./budget/index.ts";
+import { registerCaps } from "./caps/index.ts";
 import { UnreadTracker } from "./caps/unread.ts";
 import { EventBus } from "./events.ts";
 import { type GateOptions, registerGate } from "./gate/index.ts";
@@ -36,7 +37,7 @@ export interface FeatherweightOptions {
 	/** Fingerprints the working tree, so the Completion gate runs only after changes. */
 	fingerprint?: GateOptions["fingerprint"];
 	/** Builds the token counter for a model. Caps, the Handoff and telemetry share it. */
-	counter?: CapsOptions["counter"];
+	counter?: MakeCounter;
 	/** Writes the model's part of a Handoff note. */
 	writeNote?: HandoffOptions["write"];
 	/** Parses a file after an edit or write. */

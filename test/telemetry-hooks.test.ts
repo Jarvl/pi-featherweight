@@ -159,6 +159,38 @@ describe("telemetry hooks", () => {
 		expect(counted).toHaveLength(2);
 	});
 
+	it("records the Window that was used, and says when it was the default", async () => {
+		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir } });
+		const run = async (session: string, model: { id: string; contextWindow?: number }) => {
+			const pi = fakePi();
+			registerTelemetry(pi.api, settings, undefined, { counter: () => async () => undefined });
+			const ctx = { model, sessionManager: { getSessionId: () => session } };
+			await pi.emit("session_start", { reason: "startup" }, ctx);
+			await pi.emit(
+				"message_end",
+				{
+					message: {
+						role: "assistant",
+						model: model.id,
+						usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 1 },
+					},
+				},
+				ctx,
+			);
+		};
+		await run("undeclared", { id: "nobody-declares-a-window" });
+		await run("declared", { id: "m", contextWindow: 16000 });
+		await new Promise((r) => setTimeout(r, 20));
+		const records = await new TelemetryLog(dir).readRecent(1);
+		const of = (session: string, ev: string) => records.find((r) => r.session === session && r.ev === ev);
+
+		expect(of("undeclared", "call")).toMatchObject({ window: 32768, window_default: true });
+		expect(of("undeclared", "session")).toMatchObject({ detail: { window: 32768, window_default: true } });
+		expect(of("declared", "call")).toMatchObject({ window: 16000 });
+		expect(of("declared", "call")).not.toHaveProperty("window_default");
+		expect(of("declared", "session")).not.toHaveProperty("detail.window_default");
+	});
+
 	it("registers no hooks when disabled, but keeps the stats command", () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir, enabled: false } });
 		const pi = fakePi();

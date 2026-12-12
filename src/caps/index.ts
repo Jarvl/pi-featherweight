@@ -6,9 +6,10 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { CHARS_PER_TOKEN, charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
-import { charsFor, type Settings, windowFor } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import {
 	type CappedText,
 	capContextFiles,
@@ -21,12 +22,9 @@ import {
 	tailNote,
 } from "./cap.ts";
 import { buildFileMap } from "./filemap.ts";
-import { type CountTokens, type RequestAuth, type TokenModel, tokenCounter } from "./tokenize.ts";
 import { UnreadTracker } from "./unread.ts";
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
-
-type AuthContext = Pick<ExtensionContext, "model" | "modelRegistry">;
 
 /** Tools whose output ends with what matters most. */
 const TAIL_TOOLS = new Set(["bash", "powershell"]);
@@ -55,7 +53,7 @@ const withNote = (c: CappedText, note: string, tail: boolean) =>
 
 export interface CapsOptions {
 	/** Builds the token counter for a model; tests replace it. */
-	counter?: (model: TokenModel | undefined, auth: () => Promise<RequestAuth | undefined>) => CountTokens;
+	counter?: MakeCounter;
 	/** Shared with the tail anchor, which lists what is still unread. */
 	unread?: UnreadTracker;
 }
@@ -66,14 +64,6 @@ export function registerCaps(
 	bus?: EventBus,
 	opts: CapsOptions = {},
 ): void {
-	const makeCounter = opts.counter ?? ((model, auth) => tokenCounter(model, { auth }));
-	// Use the same API key and headers pi sends with chat requests to this model.
-	const counterFor = (ctx: AuthContext) =>
-		makeCounter(ctx.model, async () => {
-			if (!ctx.model || !ctx.modelRegistry) return undefined;
-			const r = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-			return r.ok ? { apiKey: r.apiKey, headers: r.headers, baseUrl: r.baseUrl } : undefined;
-		});
 	const cfg = settings.caps;
 	if (!cfg.enabled) return;
 	let session = "unknown";
@@ -93,7 +83,8 @@ export function registerCaps(
 		const limit = positiveInt(input.limit);
 		if (!event.isError) noteSearch(event.toolName, input, cwd);
 
-		const maxTokens = Math.floor(windowFor(settings, ctx.model) * cfg.toolOutputFraction);
+		const budget = tokenBudget(settings, ctx, opts);
+		const maxTokens = budget.tokens(cfg.toolOutputFraction);
 		const texts = event.content.filter((p) => p.type === "text");
 		const full = texts.map((p) => (p as { text: string }).text).join("\n");
 		// A token is at least one character, so shorter text always fits and is never counted.
@@ -106,14 +97,14 @@ export function registerCaps(
 		const tail = TAIL_TOOLS.has(event.toolName);
 		const cut = tail ? capTail : capHead;
 		// Count real tokens with llama.cpp; if that fails, fall back to 4 characters per token.
-		const fit = await fitTokens(full, maxTokens, counterFor(ctx), cut);
-		const capped = fit ? fit.capped : cut(full, charsFor(maxTokens));
+		const fit = await fitTokens(full, maxTokens, budget.count, cut);
+		const capped = fit ? fit.capped : cut(full, charsForTokens(maxTokens));
 		if (!capped) {
 			if (isRead && !event.isError) noteRead(readPath, cwd, offset ?? 1, full);
 			return undefined;
 		}
 		const images = event.content.filter((p) => p.type !== "text");
-		const charsPerToken = fit ? full.length / Math.max(1, fit.fromTokens) : 4;
+		const charsPerToken = fit ? full.length / Math.max(1, fit.fromTokens) : CHARS_PER_TOKEN;
 		const report = (toChars: number, toTokens?: number) =>
 			bus?.emit("cap", {
 				tool: event.toolName,
@@ -205,12 +196,13 @@ export function registerCaps(
 	pi.on("before_agent_start", async (event, ctx) => {
 		const files = event.systemPromptOptions.contextFiles;
 		if (files.length === 0) return undefined;
-		const maxTokens = Math.floor(windowFor(settings, ctx.model) * cfg.contextFilesFraction);
+		const budget = tokenBudget(settings, ctx, opts);
+		const maxTokens = budget.tokens(cfg.contextFilesFraction);
 		const chars = files.reduce((n, f) => n + f.content.length, 0);
 		if (chars <= maxTokens) return undefined;
 		const result =
-			(await capContextFilesTokens(files, maxTokens, counterFor(ctx))) ??
-			capContextFiles(files, charsFor(maxTokens));
+			(await capContextFilesTokens(files, maxTokens, budget.count)) ??
+			capContextFiles(files, charsForTokens(maxTokens));
 		if (result.cut === 0) return undefined;
 		// Collections are mutable; pi rebuilds the prompt sections from them.
 		files.splice(0, files.length, ...result.files);

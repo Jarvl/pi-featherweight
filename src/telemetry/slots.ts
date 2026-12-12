@@ -8,6 +8,7 @@
  */
 
 import { isAnchor, isAnchorPart } from "../anchor/anchor.ts";
+import { tokensForChars } from "../budget/index.ts";
 
 export type SlotName = "system" | "tools" | "turns" | "anchor";
 /** `anchor` is absent in records written before the tail anchor existed. */
@@ -103,7 +104,7 @@ export function slotsToTokens(
 	const out: Required<SlotSizes> = { system: 0, tools: 0, turns: 0, anchor: 0 };
 	const fixedNames = NAMES.filter((n) => exact[n as ExactSlot] !== undefined);
 	if (!totalTokens || NAMES.reduce((n, name) => n + c(name), 0) === 0) {
-		for (const name of NAMES) out[name] = exact[name as ExactSlot] ?? Math.round(c(name) / 4);
+		for (const name of NAMES) out[name] = exact[name as ExactSlot] ?? tokensForChars(c(name));
 		return out;
 	}
 	let rest = totalTokens;
@@ -130,5 +131,5 @@ export function slotsToTokens(
 
 /** The whole prompt at 4 characters per token. */
 export function estimateTokens(chars: SlotSizes): number {
-	return Math.round(NAMES.reduce((n, name) => n + (chars[name] ?? 0), 0) / 4);
+	return tokensForChars(NAMES.reduce((n, name) => n + (chars[name] ?? 0), 0));
 }

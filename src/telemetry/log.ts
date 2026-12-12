@@ -8,7 +8,10 @@ export interface CallRecord {
 	ev: "call";
 	session: string;
 	model: string;
+	/** The Window the features used for this call. */
 	window?: number;
+	/** True when neither the settings nor pi declared a Window, so `window` is the default. */
+	window_default?: boolean;
 	slots: SlotSizes;
 	/** The prompt estimated at 4 characters per token, to compare with `prompt`. */
 	est?: number;
@@ -91,7 +94,7 @@ export interface CapRecord {
 	/** Estimated tokens before and after the cap. */
 	from: number;
 	to: number;
-	/** True when from/to are llama.cpp's real counts rather than characters / 4. */
+	/** True when from/to are llama.cpp's real counts rather than an estimate from characters. */
 	counted?: boolean;
 }
 
