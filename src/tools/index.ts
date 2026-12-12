@@ -12,11 +12,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EventBus } from "../events.ts";
-import { contextTokens } from "../fill.ts";
-import { maskBoundary } from "../masking/mask.ts";
-import { keepTurnsFor, MaskState } from "../masking/state.ts";
+import type { RequestRewrite } from "../request/index.ts";
 import type { Settings } from "../settings.ts";
-import { turnCount } from "../transcript.ts";
 import {
 	CATALOG_TOOL_NAME,
 	desiredActive,
@@ -39,16 +36,17 @@ export function registerTools(
 	pi: ExtensionAPI,
 	settings: Settings,
 	bus?: EventBus,
-	mask: MaskState = new MaskState(),
+	/** The Request rewrite, which counts Turns. Left out, nothing is unloaded when idle. */
+	rewrite?: RequestRewrite,
 ): void {
 	const cfg = settings.tools;
 	if (!cfg.enabled) return;
 
 	/** Tools the catalog loaded in this session. They stay on until they go idle or the session ends. */
 	const loaded = new Set<string>();
-	/** Assistant turns in the context of the latest request. */
-	let turns = 0;
-	/** The turn (as counted in `turns`) each loaded tool was loaded or last called. */
+	/** Turns in the latest Request. */
+	const turns = () => rewrite?.turns ?? 0;
+	/** The Turn count (as `turns()` gives it) when each loaded tool was loaded or last called. */
 	const lastUsed = new Map<string, number>();
 	/** Prompt snippets kept out of the system prompt, shown in the tool_search result instead. */
 	const snippets = new Map<string, string>();
@@ -84,7 +82,7 @@ export function registerTools(
 
 			for (const name of toLoad) {
 				loaded.add(name);
-				lastUsed.set(name, turns);
+				lastUsed.set(name, turns());
 			}
 			if (toLoad.length > 0) pi.setActiveTools([...active, ...toLoad]);
 
@@ -117,7 +115,6 @@ export function registerTools(
 	pi.on("session_start", (event) => {
 		loaded.clear();
 		lastUsed.clear();
-		turns = 0;
 		if (event.reason !== "startup" && event.reason !== "new") {
 			// Resume, fork and reload keep tools loaded earlier on this branch. Only codemode and
 			// deferred tools can be active without being loaded, so only those are carried over.
@@ -146,15 +143,9 @@ export function registerTools(
 		apply();
 	});
 
-	// Idle unloading. Turns are counted from the request context, the same way masking counts them.
-	pi.on("context", (event) => {
-		const count = turnCount(event.messages);
-		// A shorter context means a compaction: restart idle counts from here.
-		if (count < turns) for (const name of lastUsed.keys()) lastUsed.set(name, count);
-		turns = count;
-		// Tools carried over from a resumed session have no record yet.
-		for (const name of loaded) if (!lastUsed.has(name)) lastUsed.set(name, count);
-		return undefined;
+	// A Handoff replaces the older Turns: restart idle counts from the first Request after it.
+	rewrite?.onHandoff(() => {
+		for (const name of lastUsed.keys()) lastUsed.set(name, turns());
 	});
 
 	// A tool can turn on other tools itself (pi-web-access's web_enable does). Keep those on as if
@@ -165,7 +156,7 @@ export function registerTools(
 		activeAtStart.set(event.toolCallId, new Set(pi.getActiveTools()));
 	});
 	pi.on("tool_execution_end", (event) => {
-		if (loaded.has(event.toolName)) lastUsed.set(event.toolName, turns);
+		if (loaded.has(event.toolName)) lastUsed.set(event.toolName, turns());
 		const before = activeAtStart.get(event.toolCallId);
 		activeAtStart.delete(event.toolCallId);
 		if (!before || event.isError) return;
@@ -173,26 +164,18 @@ export function registerTools(
 		const adopted = pi.getActiveTools().filter((name) => !before.has(name) && !want.has(name));
 		for (const name of adopted) {
 			loaded.add(name);
-			lastUsed.set(name, turns);
+			lastUsed.set(name, turns());
 		}
 	});
 
 	// A change to the tool set made in turn_end applies to the next request. Unload there, and only
 	// when that request also starts a masking batch, so both changes share one prompt rebuild.
 	pi.on("turn_end", (event, ctx) => {
-		if (cfg.idleTurns <= 0 || loaded.size === 0) return undefined;
-		const next = turns + 1;
-		if (settings.masking.enabled && settings.masking.trigger === "fill") {
-			// The next request holds this reply and its tool results; ask masking whether it is due.
-			const tokens = contextTokens(
-				[event?.message, ...(event?.toolResults ?? [])].filter(Boolean) as never[],
-			);
-			if (!mask.due(settings, ctx.model, next, tokens)) return undefined;
-		} else if (settings.masking.enabled) {
-			const keep = keepTurnsFor(settings, ctx.model?.id);
-			const batch = settings.masking.batchTurns;
-			if (maskBoundary(next, keep, batch) <= maskBoundary(turns, keep, batch)) return undefined;
-		}
+		if (!rewrite || cfg.idleTurns <= 0 || loaded.size === 0) return undefined;
+		// Tools carried over from a resumed session have no record yet.
+		for (const name of loaded) if (!lastUsed.has(name)) lastUsed.set(name, turns());
+		if (rewrite.masks && !rewrite.willStartMaskingBatch(event ?? {}, ctx)) return undefined;
+		const next = turns() + 1;
 		const idle = [...loaded].filter((name) => next - (lastUsed.get(name) ?? next) >= cfg.idleTurns);
 		if (idle.length === 0) return undefined;
 		for (const name of idle) {

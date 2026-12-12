@@ -56,9 +56,20 @@ export function fakePi(initial: FakeTool[] = [{ name: "read", sourceInfo: { sour
 	const emit = async (name: string, event: unknown, ctx: unknown = {}) => {
 		for (const h of handlers.get(name) ?? []) await h(event, ctx);
 	};
+	/**
+	 * Builds a Request from `messages` as pi does: through the one `context` handler. Returns what
+	 * the model would be sent, which is `messages` itself when the handler changes nothing.
+	 */
+	const request = async <M>(messages: M[], ctx: unknown = {}): Promise<M[]> => {
+		const all = handlers.get("context") ?? [];
+		if (all.length !== 1) throw new Error(`expected one context handler, found ${all.length}`);
+		const r = (await all[0]?.({ type: "context", messages }, ctx)) as { messages?: M[] } | undefined;
+		return r?.messages ?? messages;
+	};
 	return {
 		api: api as unknown as ExtensionAPI,
 		emit,
+		request,
 		commands,
 		handlers,
 		tools,

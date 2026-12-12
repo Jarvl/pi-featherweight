@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { registerAnchor } from "../src/anchor/index.ts";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { contextTokens, messageChars } from "../src/fill.ts";
-import { registerMasking } from "../src/masking/index.ts";
 import { maskMessages, planBoundary, savingsByTurn } from "../src/masking/mask.ts";
-import { MaskState } from "../src/masking/state.ts";
+import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { measureSlots } from "../src/telemetry/slots.ts";
 import { registerThinking, thinkingBudgetFor, withThinkingBudget } from "../src/thinking.ts";
@@ -55,14 +53,8 @@ function convo(turns: number, promptTokens: number, thinking = 2000, resultChars
 	return msgs;
 }
 
-async function runContext(pi: ReturnType<typeof fakePi>, messages: Msg[]) {
-	let current = messages;
-	for (const h of pi.handlers.get("context") ?? []) {
-		const r = (await h({ type: "context", messages: current }, ctx)) as { messages?: Msg[] } | undefined;
-		if (r?.messages) current = r.messages;
-	}
-	return current;
-}
+const NO_SAVES = { outputs: { dir: "/nonexistent/fw-test" } };
+const runContext = (pi: ReturnType<typeof fakePi>, messages: Msg[]) => pi.request(messages, ctx);
 
 const partsOf = (m: Msg | undefined) => (Array.isArray(m?.content) ? m.content : []);
 const anchorOf = (m: Msg | undefined) =>
@@ -120,9 +112,8 @@ describe("fill-based masking", () => {
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
 		bus.on("mask", (e) => masks.push(e));
-		const state = new MaskState();
-		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: "/nonexistent/fw-test" } });
-		registerMasking(pi.api, settings, bus, state);
+		const settings = mergeSettings(DEFAULT_SETTINGS, { ...NO_SAVES, anchor: { enabled: false } });
+		registerRequestRewrite(pi.api, settings, bus);
 		await pi.emit("session_start", { reason: "startup" }, ctx);
 
 		// 14 turns at 4,000 tokens (40% of the window): no batch.
@@ -133,8 +124,7 @@ describe("fill-based masking", () => {
 		// 15 turns at 6,000 tokens: mask until about 3,000 tokens remain. Each turn saves ~970.
 		const msgs = convo(15, 6000);
 		const out = await runContext(pi, msgs);
-		expect(state.boundary).toBe(4);
-		expect(masks).toHaveLength(1);
+		expect(masks.map((m) => m.boundary)).toEqual([4]);
 		expect(masks[0]?.reason).toBe("fill");
 		expect(masks[0]?.thinking).toBe(2000);
 		expect(masks[0]?.saved).toBeGreaterThan(2000);
@@ -143,12 +133,13 @@ describe("fill-based masking", () => {
 
 		// The same request again (its usage still predates the batch): the boundary stays.
 		const again = await runContext(pi, msgs);
-		expect(state.boundary).toBe(4);
+		expect(masks).toHaveLength(1);
 		expect(JSON.stringify(again)).toBe(JSON.stringify(out));
 
 		// One more reply, now well under the start fraction: still the same boundary.
-		await runContext(pi, convo(16, 3500));
-		expect(state.boundary).toBe(4);
+		const later = await runContext(pi, convo(16, 3500));
+		expect(partsOf(later[7]).map((p) => p.type)).toEqual(["toolCall"]); // turn 3 still stripped
+		expect(partsOf(later[9]).map((p) => p.type)).toEqual(["thinking", "toolCall"]); // turn 4 still kept
 		expect(masks).toHaveLength(1);
 	});
 
@@ -156,9 +147,10 @@ describe("fill-based masking", () => {
 		const pi = fakePi();
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
 			masking: { trigger: "turns", stripThinking: false },
-			outputs: { dir: "/nonexistent/fw-test" },
+			...NO_SAVES,
+			anchor: { enabled: false },
 		});
-		registerMasking(pi.api, settings, new EventBus());
+		registerRequestRewrite(pi.api, settings, new EventBus());
 		const out = await runContext(pi, convo(15, 1000));
 		expect(partsOf(out[2])[0]?.text).toMatch(/^\[Output hidden/);
 		expect(partsOf(out[1]).map((p) => p.type)).toEqual(["thinking", "toolCall"]);
@@ -169,18 +161,11 @@ describe("fill-based masking", () => {
 			{ name: "read", description: "Read a file" },
 			{ name: "mcp__docs__query", description: "Query library docs", exposure: "deferred" },
 		]);
-		const state = new MaskState();
-		const settings = mergeSettings(DEFAULT_SETTINGS, { tools: { minRelativeScore: 0 } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { tools: { minRelativeScore: 0 }, ...NO_SAVES });
 		const unloads: string[][] = [];
 		const bus = new EventBus();
 		bus.on("unload", (e) => unloads.push(e.tools));
-		registerTools(pi.api, settings, bus, state);
-		registerMasking(
-			pi.api,
-			mergeSettings(settings, { outputs: { dir: "/nonexistent/fw-test" } }),
-			bus,
-			state,
-		);
+		registerTools(pi.api, settings, bus, registerRequestRewrite(pi.api, settings, bus));
 		await pi.emit("session_start", { reason: "startup" }, ctx);
 		const turn = async (turns: number, tokens: number) => {
 			const msgs = convo(turns, tokens);
@@ -208,9 +193,10 @@ describe("fill-based masking", () => {
 describe("append-only anchor", () => {
 	const setup = (overrides: Parameters<typeof mergeSettings<typeof DEFAULT_SETTINGS>>[1] = {}) => {
 		const pi = fakePi();
-		const state = new MaskState();
-		registerAnchor(pi.api, mergeSettings(DEFAULT_SETTINGS, overrides), undefined, state);
-		return { pi, state };
+		// Masking stays out of the way until the context is half full; these tests keep it below that.
+		const settings = mergeSettings(mergeSettings(DEFAULT_SETTINGS, NO_SAVES), overrides);
+		registerRequestRewrite(pi.api, settings, new EventBus());
+		return { pi };
 	};
 
 	it("waits for the fill level, then appends to the newest tool result", async () => {
@@ -229,7 +215,8 @@ describe("append-only anchor", () => {
 	});
 
 	it("keeps an anchor in place, adds a new one only when it changes, and drops masked copies", async () => {
-		const { pi, state } = setup();
+		// Masking starts past 62% of the window here, which only the last request reaches.
+		const { pi } = setup({ masking: { keepTurns: 3, startFraction: 0.62 } });
 		const first = await runContext(pi, convo(4, 4500));
 		const placed = anchorOf(first[8]);
 		expect(placed).toBeDefined();
@@ -265,8 +252,10 @@ describe("append-only anchor", () => {
 		expect(anchorOf(third.at(-1))).toContain("[>] fix");
 
 		// Masking hides turn 3 and earlier: the first copy goes with it.
-		state.boundary = 4;
-		const fourth = await runContext(pi, withPlan);
+		const fuller = withPlan.map((m) => (m.usage ? { ...m, usage: { ...m.usage, cacheRead: 5850 } } : m));
+		const fourth = await runContext(pi, fuller);
+		expect(partsOf(fourth[8])[0]?.text).toMatch(/^\[Output hidden/); // turn 3
+		expect(partsOf(fourth[10])[0]?.text).toMatch(/^r+$/); // turn 4
 		expect(anchorOf(fourth[8])).toBeUndefined();
 		expect(anchorOf(fourth.at(-1))).toContain("[>] fix");
 	});

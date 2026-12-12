@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { registerMasking } from "../src/masking/index.ts";
 import { maskBoundary, maskMessages, placeholder } from "../src/masking/mask.ts";
+import { OutputStore } from "../src/outputs/index.ts";
+import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { registerTools } from "../src/tools/index.ts";
 import { fakePi } from "./fake-pi.ts";
@@ -111,19 +112,18 @@ describe("masking hooks", () => {
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
 		bus.on("mask", (e) => masks.push(e));
-		registerMasking(pi.api, settings, bus);
+		registerRequestRewrite(pi.api, settings, bus);
 		await pi.emit("session_start", { reason: "startup" }, ctx);
 
-		const handler = pi.handlers.get("context")?.[0];
-		const run = (turns: number) =>
-			handler?.({ messages: convo(turns) }, ctx) as { messages: Msg[] } | undefined;
-		expect(run(12)).toBeUndefined();
-		const out = run(15);
-		expect(textOf(out?.messages[2])).toContain("Full text saved to");
+		const run = (turns: number) => pi.request(convo(turns), ctx);
+		const unmasked = convo(12);
+		expect(await pi.request(unmasked, ctx)).toBe(unmasked);
+		const out = await run(15);
+		expect(textOf(out[2])).toContain("Full text saved to");
 		const file = join(dir, "sess_1", "c0.txt");
 		expect(readFileSync(file, "utf8")).toBe(long(20));
-		run(16);
-		run(20);
+		await run(16);
+		await run(20);
 		expect(masks.map((m) => m.boundary)).toEqual([5, 10]);
 		expect(masks[0]?.hidden).toBe(5);
 		expect(masks[0]?.saved).toBeGreaterThan(0);
@@ -136,21 +136,38 @@ describe("masking hooks", () => {
 			models: { m: { keepTurns: 2 } },
 		});
 		const pi = fakePi();
-		registerMasking(pi.api, settings, new EventBus());
+		registerRequestRewrite(pi.api, settings, new EventBus());
 		await pi.emit("session_start", { reason: "startup" }, ctx);
-		const out = pi.handlers.get("context")?.[0]?.({ messages: convo(7) }, ctx) as { messages: Msg[] };
-		expect(textOf(out.messages[2])).toContain("hidden");
+		const out = await pi.request(convo(7), ctx);
+		expect(textOf(out[2])).toContain("hidden");
 	});
 
-	it("registers nothing when disabled", () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { enabled: false } });
+	it("leaves the request alone when disabled", async () => {
+		const settings = mergeSettings(DEFAULT_SETTINGS, {
+			masking: { enabled: false, trigger: "turns" },
+			outputs: { dir },
+		});
 		const pi = fakePi();
-		registerMasking(pi.api, settings, new EventBus());
-		expect(pi.handlers.size).toBe(0);
+		const bus = new EventBus();
+		const masks: FeatherweightEvents["mask"][] = [];
+		bus.on("mask", (e) => masks.push(e));
+		registerRequestRewrite(pi.api, settings, bus);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		const msgs = convo(20);
+		expect(await pi.request(msgs, ctx)).toBe(msgs);
+		expect(masks).toEqual([]);
 	});
 });
 
 describe("idle unloading", () => {
+	let dir: string;
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), "fw-idle-"));
+	});
+	afterEach(async () => {
+		await rm(dir, { recursive: true, force: true });
+	});
+
 	const MCP = [
 		{ name: "mcp__docs__query", description: "Query library docs", exposure: "deferred" as const },
 		{
@@ -165,13 +182,16 @@ describe("idle unloading", () => {
 		const base = mergeSettings(DEFAULT_SETTINGS, {
 			tools: { minRelativeScore: 0 },
 			masking: { trigger: "turns" },
+			outputs: { dir },
 		});
 		const settings = mergeSettings(base, overrides);
 		const pi = fakePi([{ name: "read", description: "Read a file" }, ...MCP]);
 		const bus = new EventBus();
 		const unloads: string[][] = [];
 		bus.on("unload", (e) => unloads.push(e.tools));
-		registerTools(pi.api, settings, bus);
+		// The store is passed in, so a session can start without a session id.
+		const outputs = new OutputStore(settings.outputs);
+		registerTools(pi.api, settings, bus, registerRequestRewrite(pi.api, settings, bus, { outputs }));
 		const ctx = { model: { id: "m" } };
 		/** Simulates one request with `turns` assistant turns in context, then the turn ending. */
 		const turn = async (turns: number, call?: string) => {
