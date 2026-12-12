@@ -11,5 +11,5 @@ Tests that cover more than one feature build a real in-memory pi session through
 ## Consequences
 
 - A pi upgrade can break tests, including through SDK renames. The pi dev dependency is kept in step with the pi release actually in use.
-- A single odd event cannot be fired in isolation; every state is reached by scripting model responses.
+- A single odd event cannot be fired in isolation; every state is reached by scripting model responses. A Handoff is placed by size: pi's `compaction.reserveTokens` is set so pi compacts at featherweight's own threshold, and the scripted tool calls fill the Transcript up to it.
 - Scenarios assert only on what crosses the extension's interface: the Request the model receives, telemetry records and saved-output files.
