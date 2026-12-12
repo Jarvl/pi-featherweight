@@ -60,16 +60,12 @@ export interface HandoffSettings {
 }
 
 export interface GateSettings {
-	/** Runs the repo's checks when the model says it is done, and sends failures back. */
+	/** Runs the checks in the repo's AGENTS.md when the model says it is done, and sends failures back. */
 	enabled: boolean;
-	/** Include test checks. Off leaves typecheck and lint. */
-	tests: boolean;
 	/** Most failure rounds sent back to the model per prompt. */
 	maxRounds: number;
-	/** Timeout in seconds for a typecheck or lint check. */
-	checkTimeout: number;
-	/** Timeout in seconds for a test check, or a check listed in AGENTS.md. */
-	testTimeout: number;
+	/** Timeout in seconds for each check. */
+	timeout: number;
 	/** Most of the window a failure message may use. The full output is saved to a file. */
 	outputFraction: number;
 	/** When the model stops with plan steps not done, remind it once per prompt. */
@@ -186,10 +182,8 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	gate: {
 		enabled: true,
-		tests: true,
 		maxRounds: 3,
-		checkTimeout: 120,
-		testTimeout: 300,
+		timeout: 300,
 		outputFraction: 0.05,
 		planNudge: true,
 		baseline: true,

@@ -98,21 +98,7 @@ A task ends only when the completion gate passes. When the model says it is done
 
 ### Completion checks
 
-pi has no completion checks of its own; this module is based on the completion controls in [Mingbird](https://arxiv.org/pdf/2610.02001). A check is a shell command with a kind (typecheck, lint or test) and a timeout. The gate detects checks from the repo's own files when a session starts, shows them in the status line, and runs them only when the model says it is done and files have changed. Full builds are left out by default because they are slow, and a typecheck catches the same compile errors much faster.
-
-| Repo has | Checks detected |
-| --- | --- |
-| `package.json` | Its `typecheck`, `lint` and `test` scripts, run with the package manager its lockfile implies (npm, pnpm, yarn or bun) |
-| `tsconfig.json` with no typecheck script | `tsc --noEmit` |
-| `pyproject.toml` | `ruff check`, `mypy` or `pyright` if configured, `pytest -q` if pytest is a dependency |
-| `Cargo.toml` | `cargo check`, then `cargo test` |
-| `go.mod` | `go vet ./...`, then `go test ./...` |
-| `.sln` or `.csproj` | `dotnet build --no-restore` (the only compile check .NET has), then `dotnet test --no-build` |
-| `Makefile` | Its `check`, `lint` and `test` targets, if present |
-
-Checks run cheapest first and stop at the first failure. Commands run through the same shell as pi's `bash` tool. A slow test suite can be narrowed to tests related to the changed files where the runner supports it, such as `vitest related` or `jest --findRelatedTests`.
-
-To override detection in one repo, add a block to its AGENTS.md:
+pi has no completion checks of its own; this module is based on the completion controls in [Mingbird](https://arxiv.org/pdf/2610.02001). A check is a shell command from the repo's AGENTS.md. The gate takes checks only from there, never guessing them from package.json, a Makefile, tox.ini and the like, shows them in the status line, and runs them only when the model says it is done and files have changed.
 
 ```markdown
 completion-checks:
@@ -120,7 +106,7 @@ completion-checks:
 - npm test -- --run
 ```
 
-`completion-checks: none` turns the gate off for that repo. When a task changes no code, or a repo has no checks, the gate falls back to re-showing the task and the plan's done criteria and asking the model to confirm each one.
+With no block, or `completion-checks: none`, the gate doesn't run. When a task changes no code, or a repo has no checks, the gate falls back to re-showing the task and the plan's done criteria and asking the model to confirm each one.
 
 Lint-on-edit is separate and much smaller: a syntax check of the one edited file using the language's parser, which takes milliseconds.
 
@@ -250,7 +236,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 2. **Tail anchor and caps.** Tail anchor with a `plan` tool, tool output cap, AGENTS.md cap. Built. The rewrite of the system prompt into 12 rules or fewer was split out and is not built yet.
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows. Built. The harness writes the task, plan, files and tools-in-use parts of the note; the model writes status, facts, changes and dead ends. The tool results kept after a handoff are ones the model has not read yet, so they stay, cut to a shared 10% of the window, and the first request after a handoff stays under 20K at 64K.
 4. **Lean tool interface, tool-call repair and the repetition guard.** Repair and the guard are built: duplicate-line warnings on edits, syntax checks that undo edits breaking a file that parsed before, hints on edit-not-found, unknown-tool and schema errors, and a reminder-then-block ladder for identical calls. The read and search interface changes are not built.
-5. **Completion gate.** Built, in pi's `turn_end` hook on a turn that ends with a final answer, where the run is still active so Escape stops a running check. It runs the detected or AGENTS.md checks when the model gives its final answer and files changed, sends the first failure back (at most 3 rounds per prompt), and reminds the model once about unfinished plan steps. A baseline run before the first edit of a prompt lets failures that were already there pass, and the message names only new ones. Narrowing tests to related files, lint-on-edit, and confirming done criteria when no code changed are not built.
+5. **Completion gate.** Built, in pi's `turn_end` hook on a turn that ends with a final answer, where the run is still active so Escape stops a running check. It runs the AGENTS.md checks when the model gives its final answer and files changed, sends the first failure back (at most 3 rounds per prompt), and reminds the model once about unfinished plan steps. A baseline run before the first edit of a prompt lets failures that were already there pass, and the message names only new ones. Narrowing tests to related files, lint-on-edit, and confirming done criteria when no code changed are not built.
 6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
 7. **Speed extras and the lessons file:** side-model jobs, the `/big` command, and itemized lessons.
 

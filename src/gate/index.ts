@@ -145,7 +145,7 @@ export function registerGate(
 	if (!cfg.enabled) return;
 	const run = opts.run ?? shellRunner(pi);
 	const fingerprint = opts.fingerprint ?? gitFingerprint(pi);
-	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd, { tests: cfg.tests }));
+	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd));
 
 	let detected: Detected = { checks: [], source: "none" };
 	let detectedFor = "";
@@ -183,9 +183,8 @@ export function registerGate(
 			? "checks: off (AGENTS.md)"
 			: d.checks.length
 				? `checks: ${d.checks.map((c) => (c.kind === "custom" ? c.command : c.kind)).join(", ")}`
-				: "checks: none found";
-	const timeoutFor = (check: Check) =>
-		check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout;
+				: "checks: none in AGENTS.md";
+	const timeoutFor = (_check: Check) => cfg.timeout;
 	const setStatus = (ctx: ExtensionContext, text: string | undefined) => {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, text);
 	};

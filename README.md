@@ -52,7 +52,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
 | Repair and loop guard | Fixes malformed tool calls, stops repeated ones | None (hook) |
-| Completion gate | Runs the repo's typecheck, lint and tests before "done" | Failures only |
+| Completion gate | Runs the checks in the repo's AGENTS.md before "done" | Failures only |
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
 
 Every number is a setting. Values that depend on the window are stored as fractions, and model-specific values (thinking, sampling) are keyed by model id and applied automatically when the model changes.
@@ -127,10 +127,8 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "gate": {
     "enabled": true,
-    "tests": true,
     "maxRounds": 3,
-    "checkTimeout": 120,
-    "testTimeout": 300,
+    "timeout": 300,
     "outputFraction": 0.05,
     "planNudge": true,
     "baseline": true
@@ -217,22 +215,11 @@ The loop guard watches for the same tool called with the same arguments, in one 
 <details>
 <summary><b>Completion gate</b> &nbsp;<code>gate</code></summary>
 
-The completion gate runs the repo's checks when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, cheapest first (typecheck, then lint, then tests), with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Checks time out after `checkTimeout` seconds, or `testTimeout` for tests. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
+The completion gate runs the checks a repo's AGENTS.md lists when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, in the order listed, with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Each check times out after `timeout` seconds. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
 
 Many repos have tests that already fail before any change (a missing service, an old dependency). So that the model is not sent after those, the gate runs the checks once just before the model's first `edit` or `write` in a prompt, on the unchanged files, and remembers which tests, type errors and lint findings failed. It reads their names from the output of pytest, unittest and Django, TAP and `node --test` (both reporters), vitest and jest, Go, cargo, `tsc`, and `file:line: message` tools such as mypy and ruff, ignoring line numbers and timings. At the end, a check whose failures were all there before counts as passing (the gate tells you), and when there are new ones, the message lists only those and tells the model to ignore the rest. When the names can't be read, a failure counts as an old one only if both runs print a failure count (such as `ℹ fail 2` or `3 failed`) and it did not grow; otherwise it goes back to the model. The baseline is skipped when the files are as the last check run left them, so it usually costs one extra check run per prompt that edits. Set `baseline` to false to send back every failure.
 
-The gate finds checks at the root of the folder pi runs in:
-
-| Repo has | Checks |
-| --- | --- |
-| `package.json` | Its `typecheck`, `lint` and `test` scripts, with the package manager its lockfile implies; `tsc --noEmit` when there is a `tsconfig.json`, a local `tsc` and no typecheck script. A script whose tool isn't installed (no `node_modules`) is skipped, so a Python repo that keeps a `package.json` for browser tests gets its checks from its other files |
-| `pyproject.toml` | `ruff check`, `mypy` or `pyright` when configured, `pytest -q` when pytest is listed |
-| `Cargo.toml` | `cargo check`, `cargo test` |
-| `go.mod` | `go vet ./...`, `go test ./...` |
-| `.sln` or `.csproj` | `dotnet build --no-restore`, `dotnet test --no-build` |
-| `Makefile` | Its `check`, `lint` and `test` targets |
-
-Set `tests` to false to leave tests out. To choose the checks for one repo, add a block to its AGENTS.md; the commands run in the order listed:
+The gate takes its checks only from the AGENTS.md at the root of the folder pi runs in; it doesn't guess them from the repo's other files. Add a block, and the commands run in the order listed:
 
 ```markdown
 completion-checks:
@@ -240,7 +227,7 @@ completion-checks:
 - npm test -- --run
 ```
 
-`completion-checks: none` turns the gate off for that repo.
+With no block, or `completion-checks: none`, the gate doesn't run in that repo.
 
 </details>
 
