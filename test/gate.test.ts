@@ -23,73 +23,15 @@ const put = (name: string, text: string) => {
 	mkdirSync(join(dir, name, ".."), { recursive: true });
 	writeFileSync(join(dir, name), text);
 };
-const commands = () => detectChecks(dir, { tests: true }).checks.map((c) => c.command);
-
 describe("check detection", () => {
-	it("uses package.json scripts with the lockfile's package manager, cheapest first", () => {
-		put(
-			"package.json",
-			JSON.stringify({ scripts: { test: "vitest", lint: "biome check .", typecheck: "tsc" } }),
-		);
+	it("takes checks only from AGENTS.md, never from the repo's other files", () => {
+		put("package.json", JSON.stringify({ scripts: { test: "vitest", lint: "biome check ." } }));
 		put("node_modules/.bin/vitest", "");
-		expect(commands()).toEqual(["npm run typecheck", "npm run lint", "npm test"]);
-		put("pnpm-lock.yaml", "");
-		expect(commands()).toEqual(["pnpm run typecheck", "pnpm run lint", "pnpm run test"]);
-		expect(detectChecks(dir, { tests: false }).checks.map((c) => c.command)).toEqual([
-			"pnpm run typecheck",
-			"pnpm run lint",
-		]);
-	});
-
-	it("falls back to tsc when there is a tsconfig and a local tsc, and skips npm's placeholder test", () => {
-		put("package.json", JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }));
-		expect(commands()).toEqual([]);
-		put("tsconfig.json", "{}");
-		expect(commands()).toEqual([]);
-		put("node_modules/.bin/tsc", "");
-		expect(commands()).toEqual(["npx tsc --noEmit"]);
-	});
-
-	it("skips package.json scripts whose tools are not installed, and uses the repo's other files", () => {
-		// Sphinx keeps a package.json for browser tests it never installs, and runs pytest from make.
-		put(
-			"package.json",
-			JSON.stringify({ scripts: { test: "./node_modules/.bin/karma start --single-run" } }),
-		);
-		put("Makefile", "test:\n\t@$(PYTHON) -m pytest -v $(TEST)\n");
-		expect(commands()).toEqual(["make test"]);
-		put("package.json", JSON.stringify({ scripts: { test: "jest", lint: "node lint.js" } }));
-		expect(commands()).toEqual(["npm run lint"]);
-		put("node_modules/.bin/jest", "");
-		expect(commands()).toEqual(["npm run lint", "npm test"]);
-	});
-
-	it("finds Python, Rust, Go, .NET and Makefile checks", async () => {
-		put(
-			"pyproject.toml",
-			'[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n[project]\ndependencies = ["pytest"]',
-		);
-		expect(commands()).toEqual(["python -m mypy .", "python -m ruff check", "python -m pytest -q"]);
-		await rm(join(dir, "pyproject.toml"));
-		put("Cargo.toml", "[package]");
-		expect(commands()).toEqual(["cargo check", "cargo test"]);
-		await rm(join(dir, "Cargo.toml"));
-		put("go.mod", "module x");
-		expect(commands()).toEqual(["go vet ./...", "go test ./..."]);
-		await rm(join(dir, "go.mod"));
-		put("App.csproj", "<Project/>");
-		expect(commands()).toEqual(["dotnet build --no-restore", "dotnet test --no-build"]);
-		await rm(join(dir, "App.csproj"));
-		put("Makefile", "build:\n\tcc x.c\ntest:\n\t./t\nlint:\n\tlint x\n");
-		expect(commands()).toEqual(["make lint", "make test"]);
-		await rm(join(dir, "Makefile"));
-		expect(detectChecks(dir, { tests: true }).source).toBe("none");
-	});
-
-	it("lets AGENTS.md override or switch off detection", () => {
-		put("package.json", JSON.stringify({ scripts: { test: "vitest" } }));
+		put("Makefile", "test:\n\t./t\n");
+		put("tox.ini", "[testenv]\ncommands = pytest\n");
+		expect(detectChecks(dir)).toEqual({ checks: [], source: "none" });
 		put("AGENTS.md", "# Notes\n\ncompletion-checks:\n- npm run lint\n- `npm test -- --run`\n\nOther text\n");
-		expect(detectChecks(dir, { tests: true })).toEqual({
+		expect(detectChecks(dir)).toEqual({
 			checks: [
 				{ kind: "custom", command: "npm run lint" },
 				{ kind: "custom", command: "npm test -- --run" },
@@ -97,7 +39,9 @@ describe("check detection", () => {
 			source: "agents",
 		});
 		put("AGENTS.md", "completion-checks: none\n");
-		expect(detectChecks(dir, { tests: true })).toEqual({ checks: [], source: "off" });
+		expect(detectChecks(dir)).toEqual({ checks: [], source: "off" });
+		put("AGENTS.md", "# No checks block\n");
+		expect(detectChecks(dir).source).toBe("none");
 		expect(parseAgentsBlock("no block here")).toBeUndefined();
 	});
 });
@@ -282,7 +226,7 @@ describe("gate hook", () => {
 		await prompt();
 		await edit();
 		const text = (await settle())?.entries[0]?.content ?? "";
-		expect(text).toContain("`npm run typecheck` timed out after 120 s.");
+		expect(text).toContain("`npm run typecheck` timed out after 300 s.");
 		expect(text).toContain("The end of its output: The full output is saved to");
 		expect(text).toContain("test line 1999");
 		expect(text).not.toContain("test line 0\n");
