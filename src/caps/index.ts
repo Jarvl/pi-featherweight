@@ -140,13 +140,22 @@ export function registerCaps(
 			const fileLines = fileText?.split("\n").length;
 			const wanted = limit !== undefined ? start + limit - 1 : (fileLines ?? capped.totalLines + start - 1);
 			const to = fileLines !== undefined ? Math.min(wanted, fileLines) : wanted;
-			unread.markRead(readPath, cwd, start, end);
-			unread.markUnread(readPath, cwd, end + 1, to);
 			const warning = partialWarning(readPath, start, end, to, fileLines);
 			text = `${warning}\n${capped.text}\n${readNote(capped, readPath, start)}`;
+			// The warning and note can cost more than the cut saves; then the read stays whole.
+			if (text.length >= full.length) {
+				if (!event.isError) noteRead(readPath, cwd, start, full);
+				return undefined;
+			}
+			unread.markRead(readPath, cwd, start, end);
+			unread.markUnread(readPath, cwd, end + 1, to);
 		} else {
-			const savedPath = outputs.save({ kind: "original", toolCallId: event.toolCallId }, full);
-			text = withNote(capped, tail ? tailNote(capped, savedPath) : outputNote(capped, savedPath), tail);
+			const what = { kind: "original", toolCallId: event.toolCallId } as const;
+			const withPointer = (to: string | undefined) =>
+				withNote(capped, tail ? tailNote(capped, to) : outputNote(capped, to), tail);
+			// The note can cost more than the cut saves; then the result stays whole and nothing is saved.
+			if (withPointer(outputs.pathFor(what)).length >= full.length) return undefined;
+			text = withPointer(outputs.save(what, full));
 		}
 		report(capped.text.length, fit?.toTokens);
 		return { content: [{ type: "text" as const, text }, ...images] };

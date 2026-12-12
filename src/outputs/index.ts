@@ -57,6 +57,15 @@ export class OutputStore {
 		}
 	}
 
+	/**
+	 * Where a tool result's Saved output is, or would be once saved. Writes nothing, so a feature
+	 * can size the sentence around the path before it decides to save.
+	 */
+	pathFor(what: Exclude<SavedOutput, { kind: "check" }>): string {
+		const dir = join(this.cfg.dir, safeName(this.session));
+		return join(dir, this.fileName(dir, what));
+	}
+
 	/** Deletes session folders not modified within the retention period. Never throws. */
 	prune(): void {
 		const { dir, retentionDays } = this.cfg;

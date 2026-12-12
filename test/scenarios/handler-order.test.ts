@@ -61,6 +61,88 @@ describe("tool_result: repair, then caps", () => {
 
 		expect(actions(await s.end())).toEqual(["repair:syntax_warning", "cap"]);
 	});
+
+	const longLine = (i: number) => `const v${i} = "${"y".repeat(1200)}";`;
+	const repeated = ["const alpha = computeAlpha(1, 2, 3);", "const beta = computeBeta(4, 5, 6);"];
+	const syntaxHeadline = "Warning: a.ts now has a syntax error: Unexpected token at line 3.";
+	const duplicateHeadline =
+		"Warning: the last 2 lines of your new text in a.ts (lines 8-9) are the same as the 2 lines right after it (lines 10-11), so they are probably duplicated now.";
+	/** An edit that gets a syntax warning and a duplicate-lines warning; `lines` are the file's first six. */
+	const twoNotes = (lines: string[], window: number) =>
+		startScenario({
+			window,
+			files: { "a.ts": `${lines.join("\n")}\n// anchor\n${repeated.join("\n")}\n` },
+			syntax: async () => ({ ok: false, message: "Unexpected token", line: 3 }),
+			script: [
+				callTool(
+					"edit",
+					{ path: "a.ts", edits: [{ oldText: "// anchor", newText: `// anchor\n${repeated.join("\n")}` }] },
+					"e1",
+				),
+				reply("done"),
+			],
+		});
+
+	test("two repair notes on a result over its Budget each keep their headline", async () => {
+		// The syntax warning's excerpt alone (six lines of 1,200 characters) is over the Budget.
+		const s = await twoNotes([1, 2, 3, 4, 5, 6].map(longLine), 8000);
+		await s.prompt("Edit a.ts.");
+
+		const result = resultText(s.requests[1], "e1") ?? "";
+		expect(result).toContain(syntaxHeadline);
+		expect(result).toContain(duplicateHeadline);
+		expect(result).toContain("[Output truncated to save context");
+
+		const saved = s.savedOutput("e1.full.txt") ?? "";
+		expect(saved).toContain(syntaxHeadline);
+		expect(saved).toContain(duplicateHeadline);
+		expect(saved).toContain(longLine(6));
+		expect(saved).toContain(`\`\`\`\n${repeated.join("\n")}\n\`\`\``);
+		expect(saved.length).toBeGreaterThan(result.length);
+
+		expect(actions(await s.end())).toEqual(["repair:syntax_warning", "repair:duplicate", "cap"]);
+	});
+
+	test("two repair notes within the Budget put both headlines before the first excerpt", async () => {
+		const s = await twoNotes(
+			["const a = 1;", "const b = 2;", "const c = ;", "const d = 4;", "const e = 5;", ""],
+			32768,
+		);
+		await s.prompt("Edit a.ts.");
+
+		const result = resultText(s.requests[1], "e1") ?? "";
+		const firstExcerpt = result.indexOf("```");
+		expect(firstExcerpt).toBeGreaterThan(-1);
+		for (const headline of [syntaxHeadline, duplicateHeadline]) {
+			expect(result).toContain(headline);
+			expect(result.indexOf(headline)).toBeLessThan(firstExcerpt);
+		}
+		expect(result).toContain("const c = ;");
+		expect(result).toContain(repeated.join("\n"));
+
+		expect(actions(await s.end())).toEqual(["repair:syntax_warning", "repair:duplicate"]);
+	});
+
+	test("a result is left alone when capping it would not make it shorter", async () => {
+		const message = `Unexpected end of input ${"after the opening brace ".repeat(6)}`.trim();
+		const s = await startScenario({
+			window: 8000,
+			// Budget: 0.5% of 8000 tokens, about 160 characters; the truncation line alone is longer.
+			settings: { caps: { toolOutputFraction: 0.005 } },
+			syntax: async () => ({ ok: false, message }),
+			script: [callTool("write", { path: "data.json", content: "{" }, "w1"), reply("done")],
+		});
+		await s.prompt("Write data.json.");
+
+		const result = resultText(s.requests[1], "w1") ?? "";
+		const warning = `Warning: data.json now has a syntax error: ${message}.`;
+		expect(result).toContain(warning);
+		expect(result.indexOf(warning) + warning.length).toBeGreaterThan(160);
+		expect(result).not.toContain("[Output truncated to save context");
+		expect(s.savedOutputs()).toEqual({});
+
+		expect(actions(await s.end())).toEqual(["repair:syntax_warning"]);
+	});
 });
 
 describe("tool_call: the loop guard, then repair", () => {

@@ -101,10 +101,34 @@ function trimBlank(d: Duplicate): Duplicate {
 	return { ...d, block, inEdit, neighbour };
 }
 
-export function duplicateWarning(path: string, d: Duplicate): string {
+export function duplicateWarning(path: string, d: Duplicate): RepairNote {
 	const where = d.side === "after" ? "last" : "first";
 	const next = d.side === "after" ? "right after it" : "right before it";
-	return `Warning: the ${where} ${d.block.length} lines of your new text in ${path} (lines ${d.inEdit[0]}-${d.inEdit[1]}) are the same as the ${d.block.length} lines ${next} (lines ${d.neighbour[0]}-${d.neighbour[1]}), so they are probably duplicated now:\n\`\`\`\n${d.block.join("\n")}\n\`\`\`\nIf only one copy should be there, remove the other with another edit.`;
+	return {
+		headline: `Warning: the ${where} ${d.block.length} lines of your new text in ${path} (lines ${d.inEdit[0]}-${d.inEdit[1]}) are the same as the ${d.block.length} lines ${next} (lines ${d.neighbour[0]}-${d.neighbour[1]}), so they are probably duplicated now. If only one copy should be there, remove the other with another edit.`,
+		excerpt: fenced(`The duplicated lines (lines ${d.inEdit[0]}-${d.inEdit[1]} of ${path}):`, d.block),
+	};
+}
+
+/** One thing repair tells the model about an edit or write that went through. */
+export interface RepairNote {
+	/** One line that says what happened or what is wrong. */
+	headline: string;
+	/** Lines of the file that go with the headline, under a label that says which lines they are. */
+	excerpt?: string;
+}
+
+/** An excerpt: a label, then the lines without numbers, so the model can copy from them. */
+export const fenced = (label: string, block: readonly string[]) =>
+	`${label}\n\`\`\`\n${block.join("\n")}\n\`\`\``;
+
+/**
+ * The text of several notes: every headline, then every excerpt. Tool results over their Budget
+ * keep their start, so a cut takes excerpts before it takes a headline.
+ */
+export function formatNotes(notes: readonly RepairNote[]): string {
+	const excerpts = notes.flatMap((n) => (n.excerpt ? [n.excerpt] : []));
+	return [notes.map((n) => n.headline).join("\n"), ...excerpts].join("\n\n");
 }
 
 /**

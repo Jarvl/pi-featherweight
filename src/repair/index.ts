@@ -16,7 +16,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus, RepairKind } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { PLAN_TOOL_NAME, textOf } from "../transcript.ts";
-import { duplicateWarning, editsOf, findDuplicate, notFoundHint, repairIndentation } from "./edits.ts";
+import {
+	duplicateWarning,
+	editsOf,
+	fenced,
+	findDuplicate,
+	formatNotes,
+	notFoundHint,
+	type RepairNote,
+	repairIndentation,
+} from "./edits.ts";
 import { missingPathHint, noChangeHint, schemaHint, unknownToolHint } from "./hints.ts";
 import { checkSyntax, type SyntaxChecker } from "./syntax.ts";
 
@@ -136,7 +145,7 @@ export function registerRepair(
 
 		const now = readSmall(path);
 		if (now === undefined) return undefined;
-		const notes: string[] = [];
+		const notes: RepairNote[] = [];
 
 		if (cfg.syntaxCheck) {
 			const after = await syntax(path, now, ctx.cwd);
@@ -169,7 +178,12 @@ export function registerRepair(
 					}
 				}
 				report("syntax_warning", event.toolName);
-				notes.push(`Warning: ${shown} now has a syntax error: ${message}${where}.${lines}`);
+				notes.push({
+					headline: `Warning: ${shown} now has a syntax error: ${message}${where}.`,
+					excerpt: after.line
+						? fenced(`Lines ${a}-${b} of ${shown}, around the syntax error:`, all.slice(a - 1, b))
+						: undefined,
+				});
 			}
 		}
 
@@ -181,8 +195,8 @@ export function registerRepair(
 				notes.push(duplicateWarning(shown, d));
 			}
 		}
-		if (fixNote) notes.unshift(fixNote);
-		return notes.length ? append(notes.join("\n\n")) : undefined;
+		if (fixNote) notes.unshift({ headline: fixNote });
+		return notes.length ? append(formatNotes(notes)) : undefined;
 	});
 
 	if (!cfg.hints) return;

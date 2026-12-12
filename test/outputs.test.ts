@@ -40,6 +40,14 @@ describe("Saved output store", () => {
 		expect(readFileSync(path as string, "utf8")).toBe("everything");
 	});
 
+	it("names the path a tool result would be saved to without writing anything", async () => {
+		const store = await start("s1");
+		const what = { kind: "original", toolCallId: "c1" } as const;
+		expect(store.pathFor(what)).toBe(join(dir, "s1", "c1.full.txt"));
+		expect(existsSync(join(dir, "s1"))).toBe(false);
+		expect(store.save(what, "everything")).toBe(store.pathFor(what));
+	});
+
 	it("keeps the original and the as-sent text of one tool call side by side", async () => {
 		const store = await start("s1");
 		const original = store.save({ kind: "original", toolCallId: "c1" }, "all of it");
