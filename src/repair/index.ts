@@ -6,8 +6,8 @@
  * - Hints on errors: edit text not found, unknown or switched-off tools, arguments the schema
  *   rejects. pi reports the last two without calling `tool_result`, so they are added in
  *   `message_end`.
- * - Loop guard: the same call with the same arguments and no edit since gets a reminder, then is
- *   blocked, and the run stops after repeated blocks.
+ * - Loop guard: a last resort that stops the run when the same call, with the same arguments,
+ *   comes `stopAt` times in a row. Repeats before that run normally.
  */
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -221,59 +221,33 @@ export function stableKey(value: unknown): string {
 export function registerLoopGuard(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
 	const cfg = settings.loopGuard;
 	if (!cfg.enabled) return;
-	let seen = new Map<string, { n: number; gen: number }>();
-	let gen = 0;
-	let blocks = 0;
-	const warned = new Set<string>();
+	// Every call runs and the model sees its real result (a file or the system may have changed
+	// since). Only a runaway loop is stopped: the same call, same arguments, stopAt times in a row.
+	let last = "";
+	let streak = 0;
 	const reset = () => {
-		seen = new Map();
-		blocks = 0;
-		warned.clear();
+		last = "";
+		streak = 0;
 	};
 	pi.on("session_start", reset);
 	pi.on("before_agent_start", reset);
 
-	pi.on("tool_execution_end", (event) => {
-		if (!event.isError && FILE_TOOLS.has(event.toolName)) gen++;
-	});
-
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName === "plan") return undefined;
 		const key = `${event.toolName}:${stableKey(event.input)}`;
-		const prev = seen.get(key);
-		const n = prev && prev.gen === gen ? prev.n + 1 : 1;
-		seen.set(key, { n, gen });
-		if (n >= cfg.blockAt) {
-			blocks++;
-			if (blocks >= cfg.stopAfterBlocks) {
-				bus?.emit("repair", { kind: "loop_stop", tool: event.toolName });
-				if (ctx.hasUI)
-					ctx.ui.notify(
-						`[featherweight] Stopped: the model repeated the same tool calls ${blocks} times after being blocked.`,
-						"warning",
-					);
-				return {
-					block: true,
-					reason: `Blocked again: ${event.toolName} with these arguments already ran ${n - 1} times with no edit since. The run is stopping; tell the user where you are stuck.`,
-					terminate: true,
-				};
-			}
-			bus?.emit("repair", { kind: "repeat_block", tool: event.toolName });
-			return {
-				block: true,
-				reason: `Blocked: ${event.toolName} with these exact arguments already ran ${n - 1} times with no edit since, so it would return the same result. Use the earlier result, or try a different approach.`,
-			};
-		}
-		if (n >= cfg.warnAt) {
-			warned.add(event.toolCallId);
-			bus?.emit("repair", { kind: "repeat_warn", tool: event.toolName });
-		}
-		return undefined;
-	});
-
-	pi.on("tool_result", (event) => {
-		if (!warned.delete(event.toolCallId)) return undefined;
-		const text = `Reminder: you already made this exact ${event.toolName} call earlier with no edit since, so this result is the same as before. Use it, or try something different; the next identical call will be blocked.`;
-		return { content: [...event.content, { type: "text", text } as Text] };
+		streak = key === last ? streak + 1 : 1;
+		last = key;
+		if (streak < cfg.stopAt) return undefined;
+		bus?.emit("repair", { kind: "loop_stop", tool: event.toolName });
+		if (ctx.hasUI)
+			ctx.ui.notify(
+				`[featherweight] Stopped: the model made the same ${event.toolName} call ${streak} times in a row.`,
+				"warning",
+			);
+		return {
+			block: true,
+			reason: `Stopped: this is the ${streak}th identical ${event.toolName} call in a row. The run is stopping; tell the user where you are stuck.`,
+			terminate: true,
+		};
 	});
 }

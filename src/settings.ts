@@ -97,12 +97,8 @@ export interface RepairSettings {
 
 export interface LoopGuardSettings {
 	enabled: boolean;
-	/** The Nth identical call in one prompt (same tool and arguments, no edit since) gets a reminder. */
-	warnAt: number;
-	/** The Nth identical call and later ones are blocked. */
-	blockAt: number;
-	/** After this many blocked calls in one prompt, the run stops. */
-	stopAfterBlocks: number;
+	/** The run stops at the Nth identical call (same tool and arguments) in a row. */
+	stopAt: number;
 }
 
 export interface MaskingSettings {
@@ -204,9 +200,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	loopGuard: {
 		enabled: true,
-		warnAt: 2,
-		blockAt: 3,
-		stopAfterBlocks: 3,
+		stopAt: 8,
 	},
 	masking: {
 		enabled: true,
