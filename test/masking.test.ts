@@ -126,7 +126,7 @@ describe("masking hooks", () => {
 		run(20);
 		expect(masks.map((m) => m.boundary)).toEqual([5, 10]);
 		expect(masks[0]?.hidden).toBe(5);
-		expect(masks[0]?.savedChars).toBeGreaterThan(0);
+		expect(masks[0]?.saved).toBeGreaterThan(0);
 	});
 
 	it("uses a model's own keepTurns", async () => {

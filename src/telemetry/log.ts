@@ -1,5 +1,6 @@
 import { appendFile, mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import type { FeatureRecord } from "../events.ts";
 import type { SlotSizes } from "./slots.ts";
 
 /** One model request and its response. */
@@ -61,87 +62,15 @@ export interface SessionRecord {
 	detail?: Record<string, unknown>;
 }
 
-/** A masking batch took effect. */
-export interface MaskRecord {
-	t: string;
-	ev: "mask";
-	session: string;
-	/** Tool output from assistant turns before this index is hidden. */
-	boundary: number;
-	/** Outputs hidden in total (this batch and earlier ones still in context). */
-	hidden: number;
-	/** Estimated tokens removed from each request by masking. */
-	saved: number;
-	/** Estimated tokens of thinking dropped from masked turns (included in `saved`). */
-	thinking?: number;
-	/** What started the batch. */
-	reason?: "fill" | "turns";
-}
+/** The features' records are their facts plus a stamp; the shared events module defines them. */
+export type MaskRecord = FeatureRecord<"mask">;
+export type UnloadRecord = FeatureRecord<"unload">;
+export type CapRecord = FeatureRecord<"cap">;
+export type HandoffRecord = FeatureRecord<"handoff">;
+export type GateRecord = FeatureRecord<"gate">;
+export type RepairRecord = FeatureRecord<"repair">;
 
-/** Tools unloaded after sitting idle. */
-export interface UnloadRecord {
-	t: string;
-	ev: "unload";
-	session: string;
-	tools: string[];
-}
-
-export interface CapRecord {
-	t: string;
-	ev: "cap";
-	session: string;
-	tool: string;
-	/** Estimated tokens before and after the cap. */
-	from: number;
-	to: number;
-	/** True when from/to are llama.cpp's real counts rather than an estimate from characters. */
-	counted?: boolean;
-}
-
-/** A handoff note replaced old turns. */
-export interface HandoffRecord {
-	t: string;
-	ev: "handoff";
-	session: string;
-	reason: string;
-	/** Tokens of the note, and of the context it replaced. */
-	note: number;
-	before: number;
-	/** False when the model failed and only the harness parts were written. */
-	model: boolean;
-}
-
-/** The completion gate ran. */
-export interface GateRecord {
-	t: string;
-	ev: "gate";
-	session: string;
-	result: "pass" | "fail" | "gave_up" | "plan" | "cannot_start" | "baseline" | "preexisting";
-	check?: string;
-	round: number;
-	ms: number;
-}
-
-/** A repair or loop-guard action. */
-export interface RepairRecord {
-	t: string;
-	ev: "repair";
-	session: string;
-	kind: string;
-	tool: string;
-}
-
-export type TelemetryRecord =
-	| CallRecord
-	| ToolRecord
-	| SessionRecord
-	| ToolsetRecord
-	| MaskRecord
-	| UnloadRecord
-	| CapRecord
-	| HandoffRecord
-	| GateRecord
-	| RepairRecord;
+export type TelemetryRecord = CallRecord | ToolRecord | SessionRecord | ToolsetRecord | FeatureRecord;
 
 const FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
@@ -154,10 +83,14 @@ export class TelemetryLog {
 	private queue: Promise<void> = Promise.resolve();
 	private dirReady = false;
 
-	constructor(
-		readonly dir: string,
-		private readonly onError: (err: Error) => void = () => {},
-	) {}
+	readonly dir: string;
+	private readonly onError: (err: Error) => void;
+
+	// Fields are assigned by hand so Node can run this file with its types stripped (the digest script).
+	constructor(dir: string, onError: (err: Error) => void = () => {}) {
+		this.dir = dir;
+		this.onError = onError;
+	}
 
 	append(record: TelemetryRecord): Promise<void> {
 		this.queue = this.queue
@@ -208,6 +141,11 @@ export class TelemetryLog {
 			}
 		}
 		return records;
+	}
+
+	/** Reads every record in the directory, oldest first. */
+	readAll(): Promise<TelemetryRecord[]> {
+		return this.readRecent(Number.POSITIVE_INFINITY);
 	}
 
 	private async listFiles(): Promise<string[]> {

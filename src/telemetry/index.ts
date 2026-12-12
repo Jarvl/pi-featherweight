@@ -4,8 +4,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type MakeCounter, type TokenBudget, tokenBudget, tokensForChars } from "../budget/index.ts";
-import type { EventBus } from "../events.ts";
+import { type MakeCounter, type TokenBudget, tokenBudget } from "../budget/index.ts";
+import type { EventBus, FeatureRecord } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
@@ -117,56 +117,9 @@ export function registerTelemetry(
 
 	if (!cfg.enabled) return;
 
-	bus?.on("mask", (e) => {
-		void log.append({
-			t: now(),
-			ev: "mask",
-			session,
-			boundary: e.boundary,
-			hidden: e.hidden,
-			saved: tokensForChars(e.savedChars + (e.thinkingChars ?? 0)),
-			thinking: e.thinkingChars ? tokensForChars(e.thinkingChars) : undefined,
-			reason: e.reason,
-		});
-	});
-	bus?.on("cap", (e) => {
-		void log.append({
-			t: now(),
-			ev: "cap",
-			session,
-			tool: e.tool,
-			from: e.fromTokens ?? tokensForChars(e.fromChars),
-			to: e.toTokens ?? tokensForChars(e.toChars),
-			counted: e.fromTokens !== undefined || undefined,
-		});
-	});
-	bus?.on("handoff", (e) => {
-		void log.append({
-			t: now(),
-			ev: "handoff",
-			session,
-			reason: e.reason,
-			note: e.noteTokens,
-			before: e.tokensBefore,
-			model: e.modelWritten,
-		});
-	});
-	bus?.on("repair", (e) => {
-		void log.append({ t: now(), ev: "repair", session, kind: e.kind, tool: e.tool });
-	});
-	bus?.on("gate", (e) => {
-		void log.append({
-			t: now(),
-			ev: "gate",
-			session,
-			result: e.result,
-			check: e.check,
-			round: e.round,
-			ms: e.ms,
-		});
-	});
-	bus?.on("unload", (e) => {
-		void log.append({ t: now(), ev: "unload", session, tools: e.tools });
+	// A feature's fact is already its Telemetry record, less the stamp.
+	bus?.onAny((ev, fact) => {
+		void log.append({ t: now(), ev, session, ...fact } as FeatureRecord);
 	});
 
 	pi.on("session_start", async (event, ctx) => {

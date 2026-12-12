@@ -499,6 +499,28 @@ describe("loop guard", () => {
 });
 
 describe("repair stats", () => {
+	it("shows a kind it does not know by its raw name, so old logs still display", () => {
+		const t = "2026-01-01T00:00:00Z";
+		const call = {
+			t,
+			ev: "call",
+			session: "s",
+			model: "m",
+			slots: { system: 1, tools: 1, turns: 1 },
+			prompt: 1,
+			cached: 0,
+			out: 1,
+		};
+		const rep = (kind: string) => ({ t, ev: "repair", session: "s", kind, tool: "bash" });
+		const text = formatSummary(
+			summarizeSession(
+				[call, rep("repeat_warn"), rep("repeat_warn"), rep("repeat_block"), rep("duplicate")] as never,
+				"s",
+			),
+		);
+		expect(text).toContain("Repairs: 1 duplicate warnings, 2 repeat_warn, 1 repeat_block");
+	});
+
 	it("summarizes repairs and the loop guard", () => {
 		const t = "2026-01-01T00:00:00Z";
 		const call = {
@@ -514,18 +536,11 @@ describe("repair stats", () => {
 		const rep = (kind: string) => ({ t, ev: "repair", session: "s", kind, tool: "edit" });
 		const text = formatSummary(
 			summarizeSession(
-				[
-					call,
-					rep("duplicate"),
-					rep("duplicate"),
-					rep("reverted"),
-					rep("repeat_warn"),
-					rep("repeat_block"),
-				] as never,
+				[call, rep("duplicate"), rep("duplicate"), rep("reverted"), rep("loop_stop")] as never,
 				"s",
 			),
 		);
 		expect(text).toContain("Repairs: 2 duplicate warnings, 1 broken edits undone");
-		expect(text).toContain("Loop guard: 1 reminders, 1 blocked calls");
+		expect(text).toContain("Loop guard: 1 runs stopped");
 	});
 });
