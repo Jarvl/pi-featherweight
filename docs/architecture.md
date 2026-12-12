@@ -34,8 +34,8 @@ Of a 32K window, about 4K is fixed overhead, about 3K holds the handoff note, ab
 | Skill index | 0.3K | One line per skill; body loaded on demand | pi skills |
 | Project memory and lessons | 1K | AGENTS.md truncated with a pointer; top lessons only | `before_agent_start` |
 | Handoff note | 3K (10%) | Written at compaction, replaces old turns | `session_before_compact` |
-| Working turns | about 19K | Last 10 turns whole, older tool output masked | `context` |
-| Tail anchor | 1.5K | Task, plan, current step, any tool card; rebuilt every call | `context` |
+| Working turns | about 19K | Last 10 turns whole; past half the window, older tool output and thinking masked | `context` |
+| Tail anchor | 1.5K | Task, plan, current step, any tool card; appended after the newest tool result past 40% of the window, then kept | `context` |
 | One tool result | 4.8K (15%) | Head kept, rest replaced with a "read lines N to M" hint | `tool_result` |
 | Response headroom | 4K | Thinking (capped) then the tool call | pi settings, llama.cpp |
 
@@ -75,9 +75,11 @@ Each model call is assembled from most stable to least stable, so the cached pre
 1. **Stable prefix:** system prompt, active tool schemas, skill index, capped AGENTS.md and top lessons. This changes only between sessions, or once when a catalog tool is activated.
 2. **Handoff note**, if a compaction has happened.
 3. **Working turns:** messages and tool results since the last handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line placeholder that points to the saved output file.
-4. **Tail anchor:** the task near-verbatim, the plan with each step's state (written by the model through a small `plan` tool), any tool card a rule triggered, and the last error. Capped at 5% of the window. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
+4. **Tail anchor:** the task (its first 1,500 characters, keeping start and end), the plan with each step's state (written by the model through a small `plan` tool), any tool card a rule triggered, and unread parts of files. Capped at 5% of the window. Once the context passes 40% of the window, it is appended to the newest tool result and kept there on later requests; a new copy is added when its text changes or every 8 turns, and old copies go with masked turns. Never saved to the session.
 
-Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. It runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
+The anchor is append-only because of what the SWE-bench run showed. A block rebuilt at the very end of every request sits between the history and the model's reply, so on the next call llama.cpp has to roll back past it and reprocess the previous reply, thinking included. Featherweight runs reprocessed 6 to 8 times as many prompt tokens as stock pi this way: a median of 1,339 vs 136 uncached tokens per call on Ornith-1.5-35B-A3B, and 2,046 vs 433 on Qwen 4. The research behind the anchor found that the end of the prompt matters most past about half the window, so below 40% it is left out.
+
+Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. Each batch rewrites earlier context, so the server reprocesses most of the prompt: 14K to 20K tokens per batch in the SWE-bench run, to remove 0.2K to 4K. With a local prefix cache, tokens already cached cost almost nothing, so masking saves context space, not compute; the "half the cost" result it is based on counts billed input tokens. So a batch starts only once the context passes half the window, and it masks enough old turns to bring the context down to about 30%, which makes batches rare. Masked turns also lose their thinking: both models tested keep thinking in the history, and it was 60 to 80% of everything the model saw again, which masking tool output alone never touched. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate, and it costs no model call.
 
 Tool output is capped as it arrives. A result over 15% of the window, counted in real tokens with llama.cpp's `/tokenize`, is cut to whole lines. A file read keeps its head and points back to the file at the next offset. Command output keeps its tail, where errors are. Anything else keeps its head, and its full output is saved to a session file on disk. If counting fails, the cap falls back to 4 characters per token.
 
@@ -202,7 +204,7 @@ Speed comes mostly from not reprocessing the prompt. With a stable prefix and ll
 
 - **Prefix reuse.** One llama.cpp slot per session, with prompt caching on. Only masking batches (which also carry idle tool unloading), tool loads and compaction rewrite earlier context, and all are planned or bounded.
 - **Smaller KV cache.** Run at 32K with flash attention and a q8_0 KV cache. The VRAM this frees goes to speed, or to a larger model later.
-- **Thinking on, with a cap.** llama.cpp turns thinking off by default for Qwen3.5 9B and smaller. The harness turns it on and sets a small default per-turn budget. A `/think` command raises it for a planning-heavy turn.
+- **Thinking on, with a cap.** llama.cpp turns thinking off by default for Qwen3.5 9B and smaller. The harness can add a per-reply thinking budget to each request (`thinking.budget`, per model `thinkingBudget`, sent as llama-server's `thinking_budget_tokens`); it is off until tested on the server. In the SWE-bench run one reply thought for 16,384 tokens, hit the output limit and ended the run with no patch. A `/think` command to raise the budget for a planning-heavy turn is not built.
 - **Model presets.** Qwen's recommended settings for precise coding with thinking: temperature 0.6, top_p 0.95, top_k 20, presence penalty 0.
 - **Side jobs off the main model.** Handoff notes, ranking catalog search results and summarizing long outputs can go to a small fast model if one fits in VRAM. If not, the main model does them.
 - **Escalation, not default.** A `/big` command switches the router to a 64K window or a stronger model for one hard task, then returns to the default.

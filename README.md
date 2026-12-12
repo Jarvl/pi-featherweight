@@ -45,9 +45,9 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Module | What it does | Context cost |
 | --- | --- | --- |
 | Context budget | Caps every prompt slot as a fraction of the window | None (hook) |
-| Tail anchor | Rebuilds the task, plan and last tool error at the end of every call | At most 5% of the window |
+| Tail anchor | Restates the task and plan after the newest tool result once the context is 40% full, kept in place so it stays cached | At most 5% of the window |
 | Output caps | Caps each tool result at 15% of the window and project instruction files at 3% | None (hook) |
-| Observation masking | Replaces old tool output with short pointers, in batches | None (hook) |
+| Observation masking | Once the context is half full, replaces old tool output with short pointers and drops old thinking, in one batch | None (hook) |
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
@@ -101,6 +101,10 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "masking": {
     "enabled": true,
+    "trigger": "fill",
+    "startFraction": 0.5,
+    "targetFraction": 0.3,
+    "stripThinking": true,
     "keepTurns": 10,
     "batchTurns": 5,
     "minChars": 300,
@@ -109,6 +113,9 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "anchor": {
     "enabled": true,
+    "minFill": 0.4,
+    "refreshTurns": 8,
+    "taskChars": 1500,
     "maxFraction": 0.05,
     "planTool": true
   },
@@ -149,8 +156,12 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "blockAt": 3,
     "stopAfterBlocks": 3
   },
+  "thinking": {
+    "budget": 0,
+    "field": "thinking_budget_tokens"
+  },
   "models": {
-    "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
+    "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10, "thinkingBudget": 4096 }
   }
 }
 ```
@@ -173,14 +184,14 @@ Each module reads its own block of the settings file. Expand one for the details
 <details>
 <summary><b>Observation masking and idle unloading</b> &nbsp;<code>masking</code></summary>
 
-Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, `batchTurns` turns at a time so the prompt is rebuilt once per batch. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
+Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, and with `stripThinking` drops the model's thinking from those turns, which is usually most of the history. Each batch makes llama.cpp reprocess most of the prompt, so with the default `trigger` of `"fill"` a batch starts only once the context passes `startFraction` of the window, and it masks enough old turns to bring the context down to about `targetFraction`. A session below half the window is never masked. `"turns"` restores the older behaviour: a batch every `batchTurns` turns once more than `keepTurns` turns exist. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
 </details>
 
 <details>
 <summary><b>Tail anchor and the plan tool</b> &nbsp;<code>anchor</code></summary>
 
-The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. A plan identical to the last one is answered with a reminder to get on with the work, and a fourth plan call in a row with no other tool between is refused. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
+The tail anchor is a short block that restates the latest request as you wrote it (up to `taskChars` characters; a long one keeps its start and end), the plan with each step's state, and any parts of files left unread. Once the context passes `minFill` of the window, it is appended to the newest tool result, and it stays there on later requests, so the prompt only grows at the end and llama.cpp keeps reusing its cache. (A block rebuilt at the very end of every request made the server reprocess the previous reply, thinking included, on every call.) A new anchor is added when its text changes, or after `refreshTurns` turns, so it stays near the end. Older copies go when masking hides their turn. The anchor is never saved to the session, and it is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. A plan identical to the last one is answered with a reminder to get on with the work, and a fourth plan call in a row with no other tool between is refused. Set `planTool` to false to drop the tool; the anchor then holds only the request and unread parts.
 
 </details>
 
@@ -241,6 +252,13 @@ completion-checks:
 ```
 
 `completion-checks: none` turns the gate off for that repo.
+
+</details>
+
+<details>
+<summary><b>Thinking budget</b> &nbsp;<code>thinking</code></summary>
+
+A small model can think for tens of thousands of tokens in one reply and run out of output room before it calls a tool. A `budget` above 0 adds a per-reply cap on thinking tokens to every request, in the request field named by `field`; `models.<id>.thinkingBudget` overrides it per model. The server must support the field; a server that does not know it ignores it. Recent llama-server builds read `thinking_budget_tokens`, but some builds then leak the cut-off reasoning into the reply ([llama.cpp issue 28182](https://github.com/ggml-org/llama.cpp/issues/28182)), so try it on your server before turning it on. Off by default.
 
 </details>
 

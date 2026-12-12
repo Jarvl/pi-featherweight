@@ -115,7 +115,10 @@ describe("caps hook with file maps", () => {
 	const setup = () => {
 		const pi = fakePi();
 		const unread = new UnreadTracker();
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: join(dir, "out") } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, {
+			masking: { outputsDir: join(dir, "out") },
+			anchor: { minFill: 0, refreshTurns: 1 },
+		});
 		registerCaps(pi.api, settings, undefined, { unread, counter: () => async () => undefined });
 		registerAnchor(pi.api, settings, unread);
 		const ctx = { cwd: join(dir, "proj"), model: { id: "m", contextWindow: 10000 } };
@@ -125,12 +128,25 @@ describe("caps hook with file maps", () => {
 				| { content: { text: string }[] }
 				| undefined;
 		};
+		// Each call adds one turn, so a fresh anchor lands after the newest tool result.
+		let turns = 0;
 		const anchor = async () => {
+			turns++;
+			const messages: unknown[] = [{ role: "user", content: "what is the codename?" }];
+			for (let i = 0; i < turns; i++)
+				messages.push(
+					{ role: "assistant", content: [{ type: "toolCall", id: `a${i}`, name: "read", arguments: {} }] },
+					{
+						role: "toolResult",
+						toolCallId: `a${i}`,
+						toolName: "read",
+						content: [{ type: "text", text: "ok" }],
+					},
+				);
 			const [h] = pi.handlers.get("context") ?? [];
-			const r = (await h?.({ messages: [{ role: "user", content: "what is the codename?" }] }, ctx)) as {
-				messages: { content: { text: string }[] }[];
-			};
-			return r.messages.at(-1)?.content[0]?.text ?? "";
+			const r = (await h?.({ messages }, ctx)) as { messages: { content: { text: string }[] }[] } | undefined;
+			const text = r?.messages.at(-1)?.content.at(-1)?.text ?? "";
+			return text.startsWith("<task_anchor>") ? text : "";
 		};
 		return { toolResult, anchor };
 	};

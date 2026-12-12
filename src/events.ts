@@ -5,7 +5,15 @@
 
 export interface FeatherweightEvents {
 	/** A masking batch took effect: tool outputs from turns before `boundary` are now hidden. */
-	mask: { boundary: number; hidden: number; savedChars: number };
+	mask: {
+		boundary: number;
+		hidden: number;
+		savedChars: number;
+		/** Characters of thinking dropped from the masked turns. */
+		thinkingChars?: number;
+		/** What started the batch: the context's fill level, or the turn count. */
+		reason?: "fill" | "turns";
+	};
 	/** Tools unloaded after sitting idle. */
 	unload: { tools: string[]; idleTurns: number };
 	/** A tool result was cut to the output cap. */

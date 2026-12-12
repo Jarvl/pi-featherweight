@@ -7,17 +7,16 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus } from "../events.ts";
-import { type Settings, settingsForModel } from "../settings.ts";
+import { contextTokens } from "../fill.ts";
+import { type Settings, windowFor } from "../settings.ts";
 import { CATALOG_TOOL_NAME } from "../tools/catalog.ts";
-import { maskMessages } from "./mask.ts";
+import { countAssistantTurns, maskMessages, planBoundary, savingsByTurn } from "./mask.ts";
+import { keepTurnsFor, MaskState } from "./state.ts";
+
+export { keepTurnsFor } from "./state.ts";
 
 /** Keep ids usable as file names on every OS. */
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
-
-/** Turns kept whole for the active model. */
-export function keepTurnsFor(settings: Settings, modelId: string | undefined): number {
-	return settingsForModel(settings, modelId).keepTurns ?? settings.masking.keepTurns;
-}
 
 /** Deletes session output folders not modified within `days` days. */
 export function pruneOutputs(dir: string, days: number, now = Date.now()): void {
@@ -33,7 +32,12 @@ export function pruneOutputs(dir: string, days: number, now = Date.now()): void 
 	}
 }
 
-export function registerMasking(pi: ExtensionAPI, settings: Settings, bus: EventBus): void {
+export function registerMasking(
+	pi: ExtensionAPI,
+	settings: Settings,
+	bus: EventBus,
+	state: MaskState = new MaskState(),
+): void {
 	const cfg = settings.masking;
 	if (!cfg.enabled) return;
 
@@ -59,6 +63,7 @@ export function registerMasking(pi: ExtensionAPI, settings: Settings, bus: Event
 	pi.on("session_start", (_event, ctx) => {
 		session = ctx.sessionManager.getSessionId();
 		lastReported = 0;
+		state.reset();
 		try {
 			pruneOutputs(cfg.outputsDir, cfg.retentionDays);
 		} catch {
@@ -66,14 +71,49 @@ export function registerMasking(pi: ExtensionAPI, settings: Settings, bus: Event
 		}
 	});
 
+	// A handoff replaces the old turns, so the boundary starts over.
+	pi.on("session_compact", () => {
+		state.reset();
+		lastReported = 0;
+	});
+
 	pi.on("context", (event, ctx) => {
+		const keepTurns = keepTurnsFor(settings, ctx.model?.id);
 		const opts = {
-			keepTurns: keepTurnsFor(settings, ctx.model?.id),
+			keepTurns,
 			batchTurns: cfg.batchTurns,
 			minChars: cfg.minChars,
 			keepTools,
+			stripThinking: cfg.stripThinking,
 		};
-		const result = maskMessages(event.messages, opts, save);
+		const turns = countAssistantTurns(event.messages);
+		// A shorter context than the boundary means a compaction this hook did not see.
+		if (turns < state.boundary) state.reset();
+		state.turns = turns;
+		let reason: "fill" | "turns" = "turns";
+		if (cfg.trigger === "fill") {
+			reason = "fill";
+			const tokens = contextTokens(event.messages);
+			if (state.due(settings, ctx.model, turns, tokens)) {
+				state.boundary = planBoundary({
+					current: state.boundary,
+					assistantTurns: turns,
+					keepTurns,
+					tokens,
+					window: windowFor(settings, ctx.model),
+					start: cfg.startFraction,
+					target: cfg.targetFraction,
+					savings: savingsByTurn(event.messages, opts),
+				});
+				state.movedAt = turns;
+			}
+		}
+		const result = maskMessages(
+			event.messages,
+			cfg.trigger === "fill" ? { ...opts, boundary: state.boundary } : opts,
+			save,
+		);
+		if (cfg.trigger !== "fill") state.boundary = result.boundary;
 		// After a compaction the context is shorter and the boundary starts over.
 		if (result.boundary < lastReported) lastReported = 0;
 		if (result.boundary > lastReported) {
@@ -82,6 +122,8 @@ export function registerMasking(pi: ExtensionAPI, settings: Settings, bus: Event
 				boundary: result.boundary,
 				hidden: result.hidden.length,
 				savedChars: result.hidden.reduce((n, h) => n + h.savedChars, 0),
+				thinkingChars: result.thinkingChars,
+				reason,
 			});
 		}
 		return result.changed ? { messages: result.messages } : undefined;

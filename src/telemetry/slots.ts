@@ -7,7 +7,7 @@
  * the other slots share the rest in proportion to their characters.
  */
 
-import { isAnchor } from "../anchor/anchor.ts";
+import { isAnchor, isAnchorPart } from "../anchor/anchor.ts";
 
 export type SlotName = "system" | "tools" | "turns" | "anchor";
 /** `anchor` is absent in records written before the tail anchor existed. */
@@ -54,6 +54,11 @@ export function measureSlots(messages: readonly unknown[]): SlotSizes {
 			if (msg.toolsAdded?.length) sizes.tools += JSON.stringify(msg.toolsAdded).length;
 		} else if (isAnchor({ role: msg.role ?? "", content: msg.content })) {
 			sizes.anchor += textLength(msg.content);
+		} else if (Array.isArray(msg.content) && msg.content.some(isAnchorPart)) {
+			// An anchor appended to a tool result.
+			const parts = msg.content as unknown[];
+			sizes.anchor += textLength(parts.filter(isAnchorPart));
+			sizes.turns += textLength(parts.filter((p) => !isAnchorPart(p)));
 		} else {
 			sizes.turns += textLength(msg.content);
 		}
