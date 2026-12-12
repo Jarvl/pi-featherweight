@@ -224,9 +224,9 @@ export function registerHandoff(
 		sincePrompt++;
 		bus?.emit("handoff", {
 			reason: event.reason,
-			noteTokens: await tokensOf(note),
-			tokensBefore: prep.tokensBefore,
-			modelWritten,
+			note: await tokensOf(note),
+			before: prep.tokensBefore,
+			model: modelWritten,
 		});
 		return {
 			compaction: {

@@ -88,8 +88,9 @@ describe("caps hook with real counts", () => {
 		const body = out.slice(out.indexOf("\n") + 1);
 		expect(qwenLike(body)).toBeLessThanOrEqual(1500);
 		expect(body.endsWith(`${100399} ${200399}`)).toBe(true);
-		expect(caps[0]?.fromTokens).toBe(qwenLike(text));
-		expect(caps[0]?.toTokens).toBeLessThanOrEqual(1500);
+		expect(caps[0]?.from).toBe(qwenLike(text));
+		expect(caps[0]?.to).toBeLessThanOrEqual(1500);
+		expect(caps[0]?.counted).toBe(true);
 
 		// Text no longer than the budget in characters is never counted.
 		counter.mockClear();

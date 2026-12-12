@@ -136,7 +136,8 @@ describe("fill-based masking", () => {
 		expect(state.boundary).toBe(4);
 		expect(masks).toHaveLength(1);
 		expect(masks[0]?.reason).toBe("fill");
-		expect(masks[0]?.thinkingChars).toBe(4 * 2000);
+		expect(masks[0]?.thinking).toBe(2000);
+		expect(masks[0]?.saved).toBeGreaterThan(2000);
 		expect(partsOf(out[7]).map((p) => p.type)).toEqual(["toolCall"]); // turn 3 stripped
 		expect(partsOf(out[9]).map((p) => p.type)).toEqual(["thinking", "toolCall"]); // turn 4 kept
 

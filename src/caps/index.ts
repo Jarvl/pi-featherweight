@@ -109,10 +109,9 @@ export function registerCaps(
 		const report = (toChars: number, toTokens?: number) =>
 			bus?.emit("cap", {
 				tool: event.toolName,
-				fromChars: full.length,
-				toChars,
-				fromTokens: fit?.fromTokens,
-				toTokens,
+				from: fit?.fromTokens ?? tokensForChars(full.length),
+				to: toTokens ?? tokensForChars(toChars),
+				counted: fit ? true : undefined,
 			});
 
 		// A whole-file read that is too big becomes a map of the file, steering the model to grep.

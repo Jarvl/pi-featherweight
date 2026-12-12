@@ -200,7 +200,7 @@ export function registerTools(
 			lastUsed.delete(name);
 		}
 		apply();
-		bus?.emit("unload", { tools: idle, idleTurns: cfg.idleTurns });
+		bus?.emit("unload", { tools: idle });
 		return undefined;
 	});
 }

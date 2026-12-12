@@ -233,9 +233,7 @@ describe("handoff hook", () => {
 		expect(note).toContain(
 			"Your last tool calls (bash npm run build) returned the results that follow this note. You have not read them yet",
 		);
-		expect(events).toEqual([
-			{ reason: "threshold", noteTokens: expect.any(Number), tokensBefore: 8000, modelWritten: true },
-		]);
+		expect(events).toEqual([{ reason: "threshold", note: expect.any(Number), before: 8000, model: true }]);
 	});
 
 	it("drops lines about the note and clears changes when nothing could have changed", async () => {
@@ -283,7 +281,7 @@ describe("handoff hook", () => {
 		const note = (await compact())?.compaction?.summary ?? "";
 		expect(noteTask(note)).toBe("Find why the build fails and fix it.");
 		expect(note).toContain("The note writer failed");
-		expect(events[0]?.modelWritten).toBe(false);
+		expect(events[0]?.model).toBe(false);
 	});
 
 	it("trims a note the model wrote too long", async () => {

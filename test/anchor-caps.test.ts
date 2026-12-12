@@ -268,8 +268,11 @@ describe("caps hooks", () => {
 		expect(text).toContain(`Full output saved to ${saved}`);
 		expect(r.content[1]?.type).toBe("image");
 		expect(readFileSync(saved, "utf8")).toBe(full);
-		expect(caps).toEqual([{ tool: "mcp__docs__query", fromChars: full.length, toChars: expect.any(Number) }]);
-		expect(caps[0]?.toChars).toBeLessThanOrEqual(600);
+		// Nothing counted the text, so the fact carries the estimate: 4 characters per token.
+		expect(caps).toEqual([
+			{ tool: "mcp__docs__query", from: Math.ceil(full.length / 4), to: expect.any(Number) },
+		]);
+		expect(caps[0]?.to).toBeLessThanOrEqual(150);
 	});
 
 	it("keeps the end of bash output, with the note first", async () => {

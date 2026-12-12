@@ -1,3 +1,4 @@
+import type { RepairKind } from "../events.ts";
 import type {
 	CallRecord,
 	CapRecord,
@@ -203,29 +204,26 @@ export function formatSummary(s: SessionSummary): string {
 			`Handoffs: ${s.handoffs.count}, notes avg ${s.handoffs.avgNote} tokens, replacing avg ${s.handoffs.avgBefore} tokens of context${failed}`,
 		);
 	}
-	const r = s.repairs;
+	const repairLabels: Record<Exclude<RepairKind, "loop_stop">, string> = {
+		duplicate: "duplicate warnings",
+		reverted: "broken edits undone",
+		syntax_warning: "syntax warnings",
+		indent_fixed: "edits with indentation fixed",
+		edit_hint: "edit-not-found hints",
+		path_hint: "missing-path hints",
+		tool_hint: "wrong-tool hints",
+		schema_hint: "argument hints",
+		length_recovery: "replies cut off at the output limit, continued",
+	};
+	const { loop_stop: loopStops, ...others } = s.repairs;
+	const labels: Record<string, string> = repairLabels;
 	const edits = [
-		[r.duplicate, "duplicate warnings"],
-		[r.reverted, "broken edits undone"],
-		[r.syntax_warning, "syntax warnings"],
-		[r.indent_fixed, "edits with indentation fixed"],
-		[r.edit_hint, "edit-not-found hints"],
-		[r.path_hint, "missing-path hints"],
-		[r.tool_hint, "wrong-tool hints"],
-		[r.schema_hint, "argument hints"],
-		[r.length_recovery, "replies cut off at the output limit, continued"],
-	]
-		.filter(([n]) => n)
-		.map(([n, what]) => `${n} ${what}`);
+		...Object.keys(labels).filter((kind) => others[kind]),
+		// A kind this version does not know (an older log's) is shown by its raw name.
+		...Object.keys(others).filter((kind) => !(kind in labels)),
+	].map((kind) => `${others[kind]} ${labels[kind] ?? kind}`);
 	if (edits.length) lines.push(`Repairs: ${edits.join(", ")}`);
-	const loops = [
-		[r.repeat_warn, "reminders"],
-		[r.repeat_block, "blocked calls"],
-		[r.loop_stop, "runs stopped"],
-	]
-		.filter(([n]) => n)
-		.map(([n, what]) => `${n} ${what}`);
-	if (loops.length) lines.push(`Loop guard: ${loops.join(", ")}`);
+	if (loopStops) lines.push(`Loop guard: ${loopStops} runs stopped`);
 	const g = s.gate;
 	if (g.passed + g.failed + g.gaveUp + g.plan + g.cannotStart + g.baseline + g.preexisting > 0) {
 		const parts = [`${g.passed} passed`, `${g.failed} failures sent back`];

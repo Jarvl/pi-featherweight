@@ -4,7 +4,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { tokenBudget } from "../budget/index.ts";
+import { tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { contextTokens } from "../fill.ts";
 import { type OutputStore, registerOutputs } from "../outputs/index.ts";
@@ -88,8 +88,8 @@ export function registerMasking(
 			bus.emit("mask", {
 				boundary: result.boundary,
 				hidden: result.hidden.length,
-				savedChars: result.hidden.reduce((n, h) => n + h.savedChars, 0),
-				thinkingChars: result.thinkingChars,
+				saved: tokensForChars(result.hidden.reduce((n, h) => n + h.savedChars, result.thinkingChars)),
+				thinking: result.thinkingChars ? tokensForChars(result.thinkingChars) : undefined,
 				reason,
 			});
 		}
