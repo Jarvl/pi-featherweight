@@ -192,10 +192,11 @@ export interface Settings {
 	models: Record<string, ModelSettings>;
 }
 
-export const DEFAULT_SETTINGS: Settings = {
+/** The default settings, with everything featherweight writes kept under `dataDir`. */
+export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	telemetry: {
 		enabled: true,
-		dir: join(DATA_DIR, "telemetry"),
+		dir: join(dataDir, "telemetry"),
 		retentionDays: 30,
 	},
 	tools: {
@@ -244,7 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
 		keepTurns: 10,
 		batchTurns: 5,
 		minChars: 300,
-		outputsDir: join(DATA_DIR, "outputs"),
+		outputsDir: join(dataDir, "outputs"),
 		retentionDays: 30,
 	},
 	anchor: {
@@ -267,7 +268,9 @@ export const DEFAULT_SETTINGS: Settings = {
 	},
 	modelDefaults: {},
 	models: {},
-};
+});
+
+export const DEFAULT_SETTINGS: Settings = defaultSettings();
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
