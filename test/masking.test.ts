@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { pruneOutputs, registerMasking } from "../src/masking/index.ts";
+import { registerMasking } from "../src/masking/index.ts";
 import { maskBoundary, maskMessages, placeholder } from "../src/masking/mask.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { registerTools } from "../src/tools/index.ts";
@@ -106,7 +106,7 @@ describe("masking hooks", () => {
 	const ctx = { model: { id: "m" }, sessionManager: { getSessionId: () => "sess/1" } };
 
 	it("rewrites the request, saves outputs and reports each batch once", async () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir, trigger: "turns" } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { trigger: "turns" }, outputs: { dir } });
 		const pi = fakePi();
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
@@ -131,7 +131,8 @@ describe("masking hooks", () => {
 
 	it("uses a model's own keepTurns", async () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { outputsDir: dir, trigger: "turns" },
+			masking: { trigger: "turns" },
+			outputs: { dir },
 			models: { m: { keepTurns: 2 } },
 		});
 		const pi = fakePi();
@@ -146,16 +147,6 @@ describe("masking hooks", () => {
 		const pi = fakePi();
 		registerMasking(pi.api, settings, new EventBus());
 		expect(pi.handlers.size).toBe(0);
-	});
-
-	it("prunes old session folders", () => {
-		mkdirSync(join(dir, "old"));
-		mkdirSync(join(dir, "new"));
-		const old = new Date(Date.now() - 40 * 86_400_000);
-		utimesSync(join(dir, "old"), old, old);
-		pruneOutputs(dir, 30);
-		expect(existsSync(join(dir, "old"))).toBe(false);
-		expect(existsSync(join(dir, "new"))).toBe(true);
 	});
 });
 

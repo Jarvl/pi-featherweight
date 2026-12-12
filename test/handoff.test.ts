@@ -172,7 +172,7 @@ describe("handoff hook", () => {
 		const bus = new EventBus();
 		const events: FeatherweightEvents["handoff"][] = [];
 		bus.on("handoff", (e) => events.push(e));
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir } });
 		registerHandoff(pi.api, settings, bus, { write, counter: () => async () => undefined });
 		const abort = vi.fn();
 		const ctx = {
@@ -322,7 +322,8 @@ describe("handoff hook", () => {
 	}
 
 	it("keeps unread tool results after a handoff, cutting large ones to a shared budget", async () => {
-		const { pi, ctx } = setup();
+		const { pi, ctx, fire } = setup();
+		await fire("session_start");
 		const note = buildNote({ task: "t", body: "b", files: { read: [], changed: [] }, tools: [] });
 		const big = Array.from({ length: 400 }, (_, i) => `line ${i} ${"y".repeat(30)}`).join("\n");
 		const messages = [

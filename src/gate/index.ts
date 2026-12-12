@@ -10,8 +10,6 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
 	createLocalBashOperations,
 	type ExtensionAPI,
@@ -19,6 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
+import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import { currentPlan, PLAN_TOOL_NAME, type PlanStep } from "../transcript.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
@@ -43,6 +42,8 @@ export interface GateOptions {
 	/** A fingerprint of the working tree, so the gate runs only after changes; tests replace it. */
 	fingerprint?: (cwd: string) => Promise<string | undefined>;
 	detect?: (cwd: string) => Detected;
+	/** Where Saved outputs go. Left out, the feature registers its own store. */
+	outputs?: OutputStore;
 }
 
 export const GATE_MESSAGE_TYPE = "featherweight-gate";
@@ -147,6 +148,7 @@ export function registerGate(
 	const run = opts.run ?? shellRunner(pi);
 	const fingerprint = opts.fingerprint ?? gitFingerprint(pi);
 	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd));
+	const outputs = opts.outputs ?? registerOutputs(pi, settings);
 
 	let detected: Detected = { checks: [], source: "none" };
 	let detectedFor = "";
@@ -363,18 +365,8 @@ export function registerGate(
 
 		const maxChars = tokenBudget(settings, ctx).chars(cfg.outputFraction);
 		const tail = tailOf(result.output, maxChars);
-		let saved = "";
-		if (tail.cut) {
-			try {
-				const dir = join(settings.masking.outputsDir, ctx.sessionManager.getSessionId());
-				mkdirSync(dir, { recursive: true });
-				const file = join(dir, `gate-${Date.now()}.txt`);
-				writeFileSync(file, result.output, "utf8");
-				saved = ` The full output is saved to ${file}.`;
-			} catch {
-				saved = "";
-			}
-		}
+		const file = tail.cut ? outputs.save({ kind: "check" }, result.output) : undefined;
+		const saved = file ? ` The full output is saved to ${file}.` : "";
 		const how = result.timedOut
 			? `timed out after ${timeoutFor(check)} s`
 			: result.code === null

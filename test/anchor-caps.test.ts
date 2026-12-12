@@ -233,7 +233,7 @@ describe("caps hooks", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	const settings = () => mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } });
+	const settings = () => mergeSettings(DEFAULT_SETTINGS, { outputs: { dir } });
 	const ctx = { model: { id: "m", contextWindow: 1000 }, sessionManager: { getSessionId: () => "sess" } };
 
 	const callResult = async (pi: ReturnType<typeof fakePi>, event: Record<string, unknown>) => {
