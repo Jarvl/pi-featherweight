@@ -15,7 +15,7 @@
  * to disk or put on a command line.
  */
 
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	cpSync,
@@ -31,15 +31,18 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	list,
+	type ModelSpec,
+	options,
 	overlapSeconds,
 	type PlannedRun,
 	parseStream,
 	plan,
 	runKey,
-	type TimedEvent,
 	totals,
 	windowFromModelList,
 } from "./lib.ts";
+import { dockerPi, runPi } from "./pi-runner.ts";
 import {
 	envNamesIn,
 	eventsToKeep,
@@ -74,16 +77,7 @@ const PI_IN_BUNDLE = `/fwb/pi/node_modules/${PI_PKG}/dist/bundle/cli.js`;
 // ---------- options ----------
 
 const [command, ...argv] = process.argv.slice(2);
-const opt = (name: string, fallback?: string) => {
-	const i = argv.indexOf(`--${name}`);
-	return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback;
-};
-const flag = (name: string) => argv.includes(`--${name}`);
-const list = (v?: string) =>
-	v
-		?.split(",")
-		.map((s) => s.trim())
-		.filter(Boolean);
+const { opt, flag } = options(argv);
 
 const outDir = resolve(opt("out", join(BENCH, "results", "swe")) as string);
 const resultsFile = join(outDir, "results.jsonl");
@@ -97,13 +91,6 @@ const serial = flag("serial");
 // How many runs of remote models go at once (each in its own lane).
 const remoteLanes = Math.max(1, Number(opt("remote-lanes", "1")) || 1);
 const keep = flag("keep");
-
-interface ModelSpec {
-	name: string;
-	model: string;
-	thinking?: string;
-	remote?: boolean;
-}
 
 function loadModels(): ModelSpec[] {
 	const file = resolve(opt("models", join(BENCH, "models.json")) as string);
@@ -530,26 +517,6 @@ async function startContainer(inst: SweInstance): Promise<string> {
 	return name;
 }
 
-function piArgs(model: ModelSpec, setup: string, prompt: string): string[] {
-	const args = [
-		"--mode",
-		"json",
-		"--no-session",
-		"--no-extensions",
-		"--no-mcp",
-		"--no-skills",
-		"--no-prompt-templates",
-		"-e",
-		"builtin:llama.cpp",
-		"--model",
-		model.model,
-	];
-	if (model.thinking) args.push("--thinking", model.thinking);
-	if (setup === "featherweight") args.push("-e", "/fwb/featherweight/src/index.ts");
-	args.push("--", prompt);
-	return args;
-}
-
 /** `docker exec` into the container with the model environment. Keys go by name only. */
 function execArgs(container: string, rest: string[]): string[] {
 	const env = ["-e", "HOME=/root", "-e", `PATH=${PATH_IN}`, "-e", `LLAMA_BASE_URL=${network().llamaBaseUrl}`];
@@ -557,53 +524,13 @@ function execArgs(container: string, rest: string[]): string[] {
 	return ["exec", "-w", "/testbed", ...env, container, ...rest];
 }
 
-function runPiIn(container: string, args: string[], timeout: number) {
-	return new Promise<{ events: TimedEvent[]; timedOut: boolean; code: number | null; stderr: string }>(
-		(done) => {
-			const child: ChildProcess = spawn(
-				"docker",
-				execArgs(container, ["/fwb/node/bin/node", PI_IN_BUNDLE, ...args]),
-				{
-					shell: false,
-					stdio: ["ignore", "pipe", "pipe"],
-				},
-			);
-			const events: TimedEvent[] = [];
-			let buf = "";
-			let stderr = "";
-			let timedOut = false;
-			const onLine = (line: string) => {
-				try {
-					const event = JSON.parse(line) as Record<string, unknown>;
-					if (event && typeof event === "object") events.push({ t: Date.now(), event });
-				} catch {
-					// not JSON
-				}
-			};
-			child.stdout?.on("data", (d: Buffer) => {
-				buf += d.toString("utf8");
-				let i = buf.indexOf("\n");
-				while (i >= 0) {
-					onLine(buf.slice(0, i));
-					buf = buf.slice(i + 1);
-					i = buf.indexOf("\n");
-				}
-			});
-			child.stderr?.on("data", (d: Buffer) => {
-				stderr = (stderr + d.toString("utf8")).slice(-4000);
-			});
-			const timer = setTimeout(() => {
-				timedOut = true;
-				child.kill();
-			}, timeout);
-			child.on("close", (code) => {
-				clearTimeout(timer);
-				if (buf.trim()) onLine(buf);
-				done({ events, timedOut, code, stderr });
-			});
-		},
-	);
-}
+/** pi inside a task container. */
+const piIn = (container: string) =>
+	dockerPi({
+		exec: (cmd) => execArgs(container, cmd),
+		pi: ["/fwb/node/bin/node", PI_IN_BUNDLE],
+		featherweight: "/fwb/featherweight/src/index.ts",
+	});
 
 /** Stops pi if it still runs, then returns everything changed since the base commit. */
 async function collectPatch(container: string): Promise<string> {
@@ -660,7 +587,12 @@ async function check() {
 			);
 			const w = windowFromModelList(listing.stdout, m.model.slice(0, slash), m.model.slice(slash + 1));
 			const started = Date.now();
-			const r = await runPiIn(c, piArgs(m, "stock", "Reply with the single word: ready"), 300_000);
+			const r = await runPi(piIn(c), {
+				model: m,
+				setup: "stock",
+				prompt: "Reply with the single word: ready",
+				timeoutMs: 300_000,
+			});
 			const metrics = parseStream(r.events);
 			const good = metrics.settled && /ready/i.test(metrics.answer);
 			ok &&= good;
@@ -780,11 +712,12 @@ async function runAll() {
 			}
 			const started = Date.now();
 			activeSince.set(lane, started);
-			const ran = await runPiIn(
-				container,
-				piArgs(model, r.setup, swePrompt(inst.problem_statement)),
+			const ran = await runPi(piIn(container), {
+				model,
+				setup: r.setup,
+				prompt: swePrompt(inst.problem_statement),
 				timeoutMs,
-			);
+			});
 			const ended = Date.now();
 			const patch = await collectPatch(container);
 			intervals.get(lane)?.push([started, Date.now()]);

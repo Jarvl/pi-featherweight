@@ -29,6 +29,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
 	changedFiles,
+	list,
+	type ModelSpec,
+	options,
 	outOfScope,
 	overlapSeconds,
 	type PlannedRun,
@@ -37,27 +40,17 @@ import {
 	type RunResult,
 	runKey,
 	summarize,
-	type TimedEvent,
 	totals,
 	windowFromModelList,
 } from "./lib.ts";
+import { localPi, runPi } from "./pi-runner.ts";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(BENCH, "..");
 
 // ---------- options ----------
 
-const argv = process.argv.slice(2);
-const opt = (name: string, fallback?: string) => {
-	const i = argv.indexOf(`--${name}`);
-	return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback;
-};
-const flag = (name: string) => argv.includes(`--${name}`);
-const list = (v?: string) =>
-	v
-		?.split(",")
-		.map((s) => s.trim())
-		.filter(Boolean);
+const { opt, flag } = options(process.argv.slice(2));
 
 if (flag("help")) {
 	console.log(readFileSync(join(BENCH, "README.md"), "utf8"));
@@ -79,17 +72,6 @@ const fwEntry = resolve(opt("featherweight", join(REPO, "src", "index.ts")) as s
 const keep = flag("keep");
 // Remote models run in their own lane, alongside the local ones, unless --serial is given.
 const serial = flag("serial");
-
-interface ModelSpec {
-	/** Name used in results. */
-	name: string;
-	/** pi's `--model` value, as provider/id. */
-	model: string;
-	/** pi's `--thinking` level. Left out, the model's default is used. */
-	thinking?: string;
-	/** Runs on another machine: its times are flagged as not comparable with local models. */
-	remote?: boolean;
-}
 
 interface Check {
 	/** A command; "node" runs this Node, "python" the first of python3, python or `py -3` that works. */
@@ -301,69 +283,6 @@ async function selfTest(): Promise<boolean> {
 	return ok;
 }
 
-function runPi(model: ModelSpec, setup: string, prompt: string, cwd: string) {
-	const args = [
-		"--mode",
-		"json",
-		"--no-session",
-		// The same plain pi on both sides: no installed packages, MCP servers, skills or prompt
-		// templates. The llama.cpp provider is a built-in extension, so it is loaded back.
-		"--no-extensions",
-		"--no-mcp",
-		"--no-skills",
-		"--no-prompt-templates",
-		"-e",
-		"builtin:llama.cpp",
-		"--model",
-		model.model,
-	];
-	if (model.thinking) args.push("--thinking", model.thinking);
-	if (setup === "featherweight") args.push("-e", fwEntry);
-	args.push("--", prompt);
-	const [cmd, cmdArgs] = piSpawnArgs(args);
-	return new Promise<{ events: TimedEvent[]; timedOut: boolean; code: number | null; stderr: string }>(
-		(done) => {
-			const child = spawn(cmd, cmdArgs, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"] });
-			const events: TimedEvent[] = [];
-			let buf = "";
-			let stderr = "";
-			let timedOut = false;
-			const onLine = (line: string) => {
-				try {
-					const event = JSON.parse(line.replace(/\r$/, "")) as Record<string, unknown>;
-					if (event && typeof event === "object") events.push({ t: Date.now(), event });
-				} catch {
-					// not JSON: ignore
-				}
-			};
-			child.stdout.on("data", (d: Buffer) => {
-				buf += d.toString("utf8");
-				let i = buf.indexOf("\n");
-				while (i >= 0) {
-					onLine(buf.slice(0, i));
-					buf = buf.slice(i + 1);
-					i = buf.indexOf("\n");
-				}
-			});
-			child.stderr.on("data", (d: Buffer) => {
-				stderr = (stderr + d.toString("utf8")).slice(-4000);
-			});
-			child.on("error", (err) => {
-				stderr += `\nCould not start ${piCmd}: ${err.message}. Pass --pi <path to pi or its launcher .js>.`;
-			});
-			const timer = setTimeout(() => {
-				timedOut = true;
-				child.kill();
-			}, timeoutMs);
-			child.on("close", (code) => {
-				clearTimeout(timer);
-				if (buf.trim()) onLine(buf);
-				done({ events, timedOut, code, stderr });
-			});
-		},
-	);
-}
-
 /** The context window pi uses for each model, from `pi --list-models`. */
 function modelWindow(model: ModelSpec): number | undefined {
 	const slash = model.model.indexOf("/");
@@ -453,7 +372,13 @@ async function runOne(r: PlannedRun, lane: string): Promise<void> {
 	const before = snapshot(dir);
 	const started = Date.now();
 	activeSince.set(lane, started);
-	const ran = await runPi(model, r.setup, task.prompt, dir);
+	const host = localPi({
+		command: piSpawnArgs,
+		cwd: dir,
+		featherweight: fwEntry,
+		failure: (reason) => `Could not start ${piCmd}: ${reason}. Pass --pi <path to pi or its launcher .js>.`,
+	});
+	const ran = await runPi(host, { model, setup: r.setup, prompt: task.prompt, timeoutMs });
 	const ended = Date.now();
 	const wallSec = Math.round((ended - started) / 100) / 10;
 	const metrics = parseStream(ran.events);

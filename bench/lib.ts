@@ -334,3 +334,35 @@ export function windowFromModelList(listing: string, provider: string, id: strin
 	}
 	return undefined;
 }
+
+// ---------- shared by the benchmark scripts ----------
+
+/** A model to benchmark: one entry of the models file. */
+export interface ModelSpec {
+	/** Name used in results. */
+	name: string;
+	/** pi's `--model` value, as provider/id. */
+	model: string;
+	/** pi's `--thinking` level. Left out, the model's default is used. */
+	thinking?: string;
+	/** Runs on another machine: its times are flagged as not comparable with local models. */
+	remote?: boolean;
+}
+
+/** Readers for a script's command line: `opt("runs", "3")` reads `--runs 5`, `flag("keep")` reads `--keep`. */
+export function options(argv: readonly string[]) {
+	return {
+		opt: (name: string, fallback?: string) => {
+			const i = argv.indexOf(`--${name}`);
+			return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback;
+		},
+		flag: (name: string) => argv.includes(`--${name}`),
+	};
+}
+
+/** A comma-separated option as its items. */
+export const list = (v?: string) =>
+	v
+		?.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean);
