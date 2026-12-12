@@ -10,7 +10,8 @@ import { contextTokens } from "../fill.ts";
 import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import { CATALOG_TOOL_NAME } from "../tools/catalog.ts";
-import { countAssistantTurns, maskMessages, planBoundary, savingsByTurn } from "./mask.ts";
+import { turnCount } from "../transcript.ts";
+import { maskMessages, planBoundary, savingsByTurn } from "./mask.ts";
 import { keepTurnsFor, MaskState } from "./state.ts";
 
 export { keepTurnsFor } from "./state.ts";
@@ -52,7 +53,7 @@ export function registerMasking(
 			keepTools,
 			stripThinking: cfg.stripThinking,
 		};
-		const turns = countAssistantTurns(event.messages);
+		const turns = turnCount(event.messages);
 		// A shorter context than the boundary means a compaction this hook did not see.
 		if (turns < state.boundary) state.reset();
 		state.turns = turns;

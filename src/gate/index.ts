@@ -15,11 +15,11 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { latestPlan, type PlanStep } from "../anchor/anchor.ts";
 import { tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
+import { currentPlan, PLAN_TOOL_NAME, type PlanStep } from "../transcript.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
 import { failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
 
@@ -240,7 +240,7 @@ export function registerGate(
 	pi.on("tool_execution_end", (event) => {
 		if (event.isError) return;
 		if (CHANGE_TOOLS.has(event.toolName)) edited = true;
-		if (event.toolName === "plan") planned = true;
+		if (event.toolName === PLAN_TOOL_NAME) planned = true;
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
@@ -263,13 +263,13 @@ export function registerGate(
 
 		// A plan made during this prompt with steps left: remind once, before running checks.
 		if (cfg.planNudge && planned && !nudged) {
-			const plan = latestPlan(event.context.contextMessages as never) ?? [];
+			const plan = currentPlan(event.context.contextMessages as never) ?? [];
 			const open = plan.filter((s) => s.status !== "done");
 			if (open.length > 0) {
 				nudged = true;
 				bus?.emit("gate", { result: "plan", round: rounds, ms: 0 });
 				return send(
-					`[Completion check] Your plan still has steps that are not done:\n${stepList(open)}\nFinish them, or call plan to mark them done or drop them if they are no longer needed. Then give your final answer.`,
+					`[Completion check] Your plan still has steps that are not done:\n${stepList(open)}\nFinish them, or call ${PLAN_TOOL_NAME} to mark them done or drop them if they are no longer needed. Then give your final answer.`,
 					{ kind: "plan", open: open.map((s) => s.text) },
 				);
 			}

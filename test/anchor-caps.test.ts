@@ -3,15 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-	buildAnchor,
-	clip,
-	isAnchor,
-	lastError,
-	latestPlan,
-	latestTask,
-	parsePlan,
-} from "../src/anchor/anchor.ts";
+import { buildAnchor, clip, lastError } from "../src/anchor/anchor.ts";
 import { registerAnchor } from "../src/anchor/index.ts";
 import { capContextFiles, capHead, capTail, outputNote, readNote, tailNote } from "../src/caps/cap.ts";
 import { registerCaps } from "../src/caps/index.ts";
@@ -46,39 +38,6 @@ async function runContext(pi: ReturnType<typeof fakePi>, messages: Msg[], ctx: u
 }
 
 describe("anchor helpers", () => {
-	it("finds the latest user request and skips anchors", () => {
-		const msgs: Msg[] = [
-			{ role: "user", content: "first" },
-			{ role: "user", content: [{ type: "text", text: "second" }] },
-			{ role: "user", content: [{ type: "text", text: "<task_anchor>\nTask: old\n</task_anchor>" }] },
-		];
-		expect(isAnchor(msgs[2] as Msg)).toBe(true);
-		expect(latestTask(msgs)).toBe("second");
-		expect(latestTask([])).toBeUndefined();
-	});
-
-	it("parses plans and drops empty steps", () => {
-		expect(
-			parsePlan({ steps: [{ text: " a ", status: "done" }, { text: "" }, "b", { text: "c", status: "x" }] }),
-		).toEqual([
-			{ text: "a", status: "done" },
-			{ text: "b", status: "todo" },
-			{ text: "c", status: "todo" },
-		]);
-		expect(parsePlan({})).toBeUndefined();
-	});
-
-	it("uses the latest plan call that did not fail", () => {
-		const msgs = [
-			{ role: "user", content: "task" },
-			planCall("p1", [{ text: "one", status: "doing" }]),
-			result("p1", "plan", "Plan saved"),
-			planCall("p2", []),
-			result("p2", "plan", "steps must list at least one step", true),
-		];
-		expect(latestPlan(msgs)).toEqual([{ text: "one", status: "doing" }]);
-	});
-
 	it("reports an error only when the most recent tool result failed", () => {
 		const failed = [result("a", "read", "ENOENT: no such file", true)];
 		expect(lastError(failed)).toEqual({ tool: "read", text: "ENOENT: no such file" });
