@@ -138,7 +138,7 @@ const look = results.filter((r) => {
 	);
 });
 
-/** A featherweight run's Telemetry records, read with telemetry's own reader. */
+/** The Telemetry records of a featherweight Benchmark run, read with telemetry's own reader. */
 const telemetryOf = (streamDir: string): Promise<TelemetryRecord[]> =>
 	new TelemetryLog(join(streamDir, "featherweight", "telemetry")).readAll();
 
