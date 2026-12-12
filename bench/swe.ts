@@ -94,6 +94,8 @@ const timeoutMs = Number(opt("timeout", "1200")) * 1000;
 const window = Number(opt("window", "65536"));
 const NETWORK = "fw-swe-net";
 const serial = flag("serial");
+// How many runs of remote models go at once (each in its own lane).
+const remoteLanes = Math.max(1, Number(opt("remote-lanes", "1")) || 1);
 const keep = flag("keep");
 
 interface ModelSpec {
@@ -825,6 +827,7 @@ async function runAll() {
 				compactions: metrics.compactions,
 				window: windows.get(r.model),
 				remote: model.remote || undefined,
+				remoteLanes: model.remote && !serial && remoteLanes > 1 ? remoteLanes : undefined,
 				overlapSec: overlapSec > 0 ? overlapSec : undefined,
 				answer: metrics.answer.slice(0, 300),
 				at: new Date().toISOString(),
@@ -852,16 +855,27 @@ async function runAll() {
 	};
 
 	const laneOf = (r: PlannedRun) => (!serial && byName.get(r.model)?.remote ? "remote" : "local");
-	const lanes = new Map<string, PlannedRun[]>();
-	for (const r of todo) lanes.set(laneOf(r), [...(lanes.get(laneOf(r)) ?? []), r]);
-	if (lanes.size > 1)
-		console.log("Remote models run in parallel with local ones (--serial to turn this off).");
-	await Promise.all(
-		[...lanes].map(async ([lane, rs]) => {
+	const queues = new Map<string, PlannedRun[]>();
+	for (const r of todo) queues.set(laneOf(r), [...(queues.get(laneOf(r)) ?? []), r]);
+	if (queues.size > 1)
+		console.log(
+			`Remote models run in parallel with local ones${remoteLanes > 1 ? `, ${remoteLanes} at a time` : ""} (--serial to turn this off).`,
+		);
+	// Each lane takes the next run from its queue; remote models get --remote-lanes lanes.
+	const workers: Promise<void>[] = [];
+	for (const [kind, queue] of queues) {
+		const count = kind === "remote" ? remoteLanes : 1;
+		for (let i = 1; i <= count; i++) {
+			const lane = count > 1 ? `${kind}${i}` : kind;
 			intervals.set(lane, []);
-			for (const r of rs) await runOne(r, lane);
-		}),
-	);
+			workers.push(
+				(async () => {
+					for (let r = queue.shift(); r; r = queue.shift()) await runOne(r, lane);
+				})(),
+			);
+		}
+	}
+	await Promise.all(workers);
 	console.log("\nRuns done. Next: node bench/swe.ts grade");
 }
 

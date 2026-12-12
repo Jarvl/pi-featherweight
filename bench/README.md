@@ -87,5 +87,19 @@ node bench/swe.ts run --limit 50               # later: adds the other 30 tasks
 - **No internet in the task containers.** They run on an internal Docker network (`fw-swe-net`) with no route out, so the model can't `pip download` a newer release or fetch the upstream fix. A gateway container (`fw-swe-gw`), on that network and the normal one, forwards one port to each model server: the llama.cpp router (`--llama-url` at setup, default `http://host.docker.internal:9931`) and each provider `baseUrl` in models.json, which setup rewrites to the gateway. `check` shows that pypi, GitHub, example.com, raw IPs and `pip download` are unreachable and the gateway is not, and `run` does the same check in a throwaway container before it starts, stopping if anything leaks. An https model server can't go through the gateway (its certificate won't match), so setup warns about one.
 - Before pi starts, the repository's git history is replaced with a single commit of the base state (the images hold the later history, fixes included).
 - Tasks run in a fixed order where django and sphinx take turns, so the first 20 are 10 of each. `--tasks id,id` picks tasks.
-- Options as for `run.ts`: `--models`, `--only-models`, `--setups`, `--runs` (3), `--timeout` (1200 s per run; the patch so far is still graded), `--window`, `--serial`, `--plan`, `--keep` (keeps containers), `--out` (`bench/results/swe`). `grade` takes `--workers` (2) and `--python`.
+- Options as for `run.ts`: `--models`, `--only-models`, `--setups`, `--runs` (3), `--timeout` (1200 s per run; the patch so far is still graded), `--window`, `--serial`, `--remote-lanes N` (runs of remote models go N at a time, in parallel with local ones; default 1; the summary notes it, since each remote request then shares its server), `--plan`, `--keep` (keeps containers), `--out` (`bench/results/swe`). `grade` takes `--workers` (2) and `--python`.
 - Results: `results.jsonl` (one line per run, the same measures as above plus patch size, any test files touched, and how the model's last reply ended), `streams/<model>__<setup>__run<n>/<task>/` (the run's pi events without the repeated streaming updates, pi's stderr, the patch, and for featherweight its telemetry and saved outputs), `preds/` (one predictions file per model, setup and run, in the grader's format), `grader/` (the grader's logs and reports) and `summary.md`.
+
+### Stopping and starting
+
+`bench/swe-bg.sh` runs the benchmark in its own process group and grades it when the runs are done, so it can be stopped at any point and started again: runs already in `results.jsonl` are skipped, and the run that was going when it stopped starts over.
+
+```sh
+bench/swe-bg.sh start --only-models qwen4,ornith --limit 20 --runs 1 --remote-lanes 2   # detached
+bench/swe-bg.sh status    # running or not, runs done, the log's last lines
+bench/swe-bg.sh stop      # ends the run (or grading) and removes its fw-swe-* and grader containers
+```
+
+`run` instead of `start` does the same in the foreground. Logs are in `bench/results/swe-bg/` (`run.log`, `grade.log`). Keys come from the environment, as for `swe.ts`.
+
+On Windows, `bench/windows/` has double-click versions: **Start benchmark.cmd** starts Docker Desktop if Docker isn't reachable from WSL, then starts the run hidden and detached (through WMI, so closing the window or the app that started it doesn't stop it); **Stop benchmark.cmd** and **Benchmark status.cmd** do the rest. They read `LLAMA_API_KEY` and `STUDIO_API_KEY` from your Windows user environment variables and hand them to WSL by name (`WSLENV`), never on a command line or in a file. Settings, as user environment variables or parameters of the `.ps1` scripts: `FW_SWE_WSL_REPO` (`-Repo`, the clone inside WSL, default `~/pi-featherweight`), `FW_SWE_DISTRO` (`-Distro`, default WSL distro) and `FW_SWE_RUN_ARGS` (`-RunArgs`, default `--only-models qwen4,ornith --limit 20 --runs 1 --remote-lanes 2`). The launcher's own log is `%TEMP%\fw-swe-launch.log`.

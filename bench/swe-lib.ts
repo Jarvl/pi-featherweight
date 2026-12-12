@@ -162,6 +162,8 @@ export interface SweResult extends RunResult {
 	patchRemoved: number;
 	/** Test files the patch touched (the grader overwrites the ones its tests use). */
 	testFiles: string[];
+	/** For a remote model: how many of its runs went at once, when more than one. */
+	remoteLanes?: number;
 	/** How the model's last message ended ("stop", "length", "error", ...), and any error. */
 	stopReason?: string;
 	error?: string;
@@ -224,6 +226,11 @@ export function sweSummary(results: readonly SweResult[]): string {
 	if (timeouts > 0) notes.push(`${timeouts} runs hit the time limit; their changes so far were graded.`);
 	const tests = results.filter((r) => r.testFiles.length > 0).length;
 	if (tests > 0) notes.push(`${tests} runs also changed test files.`);
+	const lanes = Math.max(0, ...results.map((r) => r.remoteLanes ?? 0));
+	if (lanes > 1)
+		notes.push(
+			`Remote models ran up to ${lanes} at a time on their server, so their speeds are per request with others running.`,
+		);
 	return [...lines, ...notes].join("\n");
 }
 
