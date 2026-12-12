@@ -141,7 +141,8 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "syntaxCheck": true,
     "revertBrokenEdits": true,
     "hints": true,
-    "fixIndentation": true
+    "fixIndentation": true,
+    "lengthRecovery": 2
   },
   "loopGuard": {
     "enabled": true,
@@ -204,6 +205,8 @@ pi starts compaction when the context passes the window minus its `compaction.re
 <summary><b>Tool-call repair</b> &nbsp;<code>repair</code></summary>
 
 Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
+
+When a reply is cut off at the output limit before it makes a tool call (usually a long stretch of thinking), pi would end the run with nothing done. Instead the model gets a short message to stop restating its reasoning and make its next tool call, up to `lengthRecovery` times per prompt (0 turns it off).
 
 </details>
 
