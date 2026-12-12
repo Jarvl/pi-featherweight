@@ -96,7 +96,7 @@ Compaction is a handoff, not a summary of everything. At 75% of the window, the 
 
 The next call starts from the stable prefix, the note, the latest request and the last assistant reply. The note is capped at 10% of the window. A loop guard stops the turn after 3 compactions without new user input. pi still keeps the full session in its JSONL file, so `/tree` can revisit anything.
 
-A task ends only when the completion gate passes. When the model says it is done, the harness re-reads the task, runs the checks it detects in the repo (typecheck, lint, tests), and sends any failure back as the next turn.
+A task ends only when the completion gate passes. When the model says it is done, the harness re-reads the task, runs the checks the repo's AGENTS.md lists, and sends any failure back as the next turn.
 
 ### Completion checks
 
@@ -207,7 +207,7 @@ Every number in this doc is a setting, not a constant.
 | Tied to the model | Thinking on or off and its budget, sampling values, turns kept whole by masking, tool-call quirks | Keyed by model id and applied automatically when the model changes. A model with no entry uses the defaults |
 | Your preferences | Allowlist, idle turns before unloading, promotion and demotion thresholds, loop guard limits, `/big` target | Global, edited by hand or through approved telemetry suggestions |
 
-All three live in one settings file in this repo, with defaults at the top and per-model overrides below. Nothing is configured per project: the completion gate detects each repo's checks on its own, and a line in a repo's AGENTS.md can override them.
+All three live in one settings file in this repo, with defaults at the top and per-model overrides below. Nothing is configured per project: the completion gate takes each repo's checks from that repo's AGENTS.md.
 
 The task-set runner can sweep any setting, for example masking at 5, 10 and 15 turns, and write the best value back into that model's entry.
 

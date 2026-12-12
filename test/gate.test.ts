@@ -32,10 +32,7 @@ describe("check detection", () => {
 		expect(detectChecks(dir)).toEqual({ checks: [], source: "none" });
 		put("AGENTS.md", "# Notes\n\ncompletion-checks:\n- npm run lint\n- `npm test -- --run`\n\nOther text\n");
 		expect(detectChecks(dir)).toEqual({
-			checks: [
-				{ kind: "custom", command: "npm run lint" },
-				{ kind: "custom", command: "npm test -- --run" },
-			],
+			checks: [{ command: "npm run lint" }, { command: "npm test -- --run" }],
 			source: "agents",
 		});
 		put("AGENTS.md", "completion-checks: none\n");
@@ -89,11 +86,8 @@ describe("gate hook", () => {
 			run,
 			fingerprint: async () => tree,
 			detect: () => ({
-				checks: [
-					{ kind: "typecheck", command: "npm run typecheck" },
-					{ kind: "test", command: "npm test" },
-				],
-				source: "detected",
+				checks: [{ command: "npm run typecheck" }, { command: "npm test" }],
+				source: "agents",
 			}),
 		});
 		const notify = vi.fn();
@@ -149,7 +143,7 @@ describe("gate hook", () => {
 	it("shows the checks it found in the status line", async () => {
 		const { pi, ctx, setStatus } = setup([]);
 		await pi.emit("session_start", {}, ctx);
-		expect(setStatus).toHaveBeenCalledWith("fw-gate", "checks: typecheck, test");
+		expect(setStatus).toHaveBeenCalledWith("fw-gate", "checks: npm run typecheck, npm test");
 	});
 
 	it("does nothing when no files changed", async () => {

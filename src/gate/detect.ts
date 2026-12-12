@@ -6,17 +6,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type CheckKind = "typecheck" | "lint" | "test" | "custom";
-
 export interface Check {
-	kind: CheckKind;
 	command: string;
 }
 
 export interface Detected {
 	checks: Check[];
 	/** Where the checks came from, for the status line. */
-	source: "agents" | "detected" | "off" | "none";
+	source: "agents" | "off" | "none";
 }
 
 function read(path: string): string | undefined {
@@ -44,7 +41,7 @@ export function parseAgentsBlock(text: string): Check[] | "none" | undefined {
 			if (line.trim() === "" && checks.length === 0) continue;
 			break;
 		}
-		checks.push({ kind: "custom", command: m[1] });
+		checks.push({ command: m[1] });
 	}
 	return checks;
 }
