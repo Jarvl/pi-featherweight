@@ -16,7 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus, RepairKind } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { duplicateWarning, editsOf, findDuplicate, notFoundHint, repairIndentation } from "./edits.ts";
-import { schemaHint, unknownToolHint } from "./hints.ts";
+import { missingPathHint, noChangeHint, schemaHint, unknownToolHint } from "./hints.ts";
 import { checkSyntax, type SyntaxChecker } from "./syntax.ts";
 
 export interface RepairOptions {
@@ -100,6 +100,15 @@ export function registerRepair(
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
+		if (cfg.hints && event.isError && event.toolName === "read") {
+			const input = (event.input ?? {}) as Record<string, unknown>;
+			const path = pathOf(input, ctx.cwd);
+			if (!path || !/ENOENT|no such file/i.test(textOf(event.content))) return undefined;
+			const hint = missingPathHint(ctx.cwd, path);
+			if (!hint) return undefined;
+			report("path_hint", event.toolName);
+			return { content: [...event.content, { type: "text", text: hint } as Text] };
+		}
 		if (!FILE_TOOLS.has(event.toolName)) return undefined;
 		const had = before.get(event.toolCallId);
 		before.delete(event.toolCallId);
@@ -116,6 +125,12 @@ export function registerRepair(
 
 		if (event.isError) {
 			if (!cfg.hints || event.toolName !== "edit") return undefined;
+			if (/^No changes made to /.test(textOf(event.content).trim())) {
+				const file = readSmall(path);
+				if (file === undefined) return undefined;
+				report("edit_hint", event.toolName);
+				return append(noChangeHint(file, editsOf(input)));
+			}
 			const m = /Could not find (?:edits\[(\d+)\]|the exact text)/.exec(textOf(event.content));
 			if (!m) return undefined;
 			const edit = editsOf(input)[m[1] === undefined ? 0 : Number(m[1])];

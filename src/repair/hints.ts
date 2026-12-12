@@ -1,5 +1,7 @@
 /** Hints added to tool errors: the right tool for a wrong name, and the right shape for bad arguments. */
 
+import { type Dirent, readdirSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import { signature, type ToolInfo } from "../handoff/note.ts";
 
 /** Names small models use for pi's built-in tools. */
@@ -120,4 +122,75 @@ export function exampleFor(schema: Schema | undefined, depth = 0): unknown {
 export function schemaHint(tool: ToolInfo): string {
 	const example = JSON.stringify(exampleFor(tool.parameters as Schema));
 	return `Correct shape: ${signature(tool)}. Example arguments: ${example}`;
+}
+
+const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "dist", "build"]);
+
+/**
+ * For a path that doesn't exist: files under `cwd` with the same name, nearest match first.
+ * Walks at most `budget` directory entries, so a huge tree stays cheap.
+ */
+export function similarPaths(cwd: string, missing: string, max = 5, budget = 50_000): string[] {
+	const name = basename(missing);
+	if (!name) return [];
+	const found: string[] = [];
+	const queue = [cwd];
+	let seen = 0;
+	while (queue.length > 0 && seen < budget) {
+		const dir = queue.shift() as string;
+		let entries: Dirent[];
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const e of entries) {
+			seen++;
+			const full = join(dir, e.name);
+			if (e.isDirectory()) {
+				if (!SKIP_DIRS.has(e.name)) queue.push(full);
+			} else if (e.name === name) found.push(full);
+		}
+	}
+	// Prefer the match that shares the most trailing path parts with what was asked for.
+	const parts = missing.split(/[\\/]+/).reverse();
+	const shared = (p: string) => {
+		const q = p.split(/[\\/]+/).reverse();
+		let n = 0;
+		while (n < q.length && q[n] === parts[n]) n++;
+		return n;
+	};
+	return found
+		.sort((a, b) => shared(b) - shared(a) || a.length - b.length)
+		.slice(0, max)
+		.map((p) => relative(cwd, p) || p);
+}
+
+/** A hint for a read of a path that doesn't exist, or "" when nothing similar is found. */
+export function missingPathHint(cwd: string, missing: string): string {
+	const paths = similarPaths(cwd, missing);
+	if (paths.length === 0) return "";
+	return `Hint: ${missing} doesn't exist. Files with that name: ${paths.join(", ")}`;
+}
+
+/**
+ * A hint for an edit that changed nothing: where the new text already is in the file, if it is,
+ * so the model can tell the change was already made.
+ */
+export function noChangeHint(
+	fileText: string,
+	edits: readonly { oldText: string; newText: string }[],
+): string {
+	const file = fileText.split("\n");
+	for (const e of edits) {
+		const first = e.newText
+			.split("\n")
+			.find((l) => l.trim().length > 3)
+			?.trim();
+		if (!first) continue;
+		const at = file.findIndex((l) => l.trim() === first);
+		if (at >= 0)
+			return `Hint: the file already has your newText (its first line is at line ${at + 1}), so this change may already be made. Read that part of the file to check before editing again.`;
+	}
+	return "Hint: oldText and newText give the same file, so nothing changed. Put the code you want in newText.";
 }

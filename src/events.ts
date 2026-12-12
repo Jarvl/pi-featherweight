@@ -47,7 +47,8 @@ export type RepairKind =
 	| "repeat_warn"
 	| "repeat_block"
 	| "loop_stop"
-	| "length_recovery";
+	| "length_recovery"
+	| "path_hint";
 
 type Listener<T> = (payload: T) => void;
 
