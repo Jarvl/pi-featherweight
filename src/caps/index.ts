@@ -5,7 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { charsForTokens, type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
@@ -140,13 +140,23 @@ export function registerCaps(
 			const fileLines = fileText?.split("\n").length;
 			const wanted = limit !== undefined ? start + limit - 1 : (fileLines ?? capped.totalLines + start - 1);
 			const to = fileLines !== undefined ? Math.min(wanted, fileLines) : wanted;
-			unread.markRead(readPath, cwd, start, end);
-			unread.markUnread(readPath, cwd, end + 1, to);
 			const warning = partialWarning(readPath, start, end, to, fileLines);
 			text = `${warning}\n${capped.text}\n${readNote(capped, readPath, start)}`;
+			// The warning and note can cost more than the cut saves; then the read stays whole.
+			if (text.length >= full.length) {
+				if (!event.isError) noteRead(readPath, cwd, start, full);
+				return undefined;
+			}
+			unread.markRead(readPath, cwd, start, end);
+			unread.markUnread(readPath, cwd, end + 1, to);
 		} else {
-			const savedPath = saveFull(event.toolCallId, full);
-			text = withNote(capped, tail ? tailNote(capped, savedPath) : outputNote(capped, savedPath), tail);
+			const savedPath = savedPathFor(event.toolCallId);
+			const withPointer = (to: string | undefined) =>
+				withNote(capped, tail ? tailNote(capped, to) : outputNote(capped, to), tail);
+			text = withPointer(savedPath);
+			// The note can cost more than the cut saves; then the result stays whole and nothing is saved.
+			if (text.length >= full.length) return undefined;
+			if (!saveFull(savedPath, full)) text = withPointer(undefined);
 		}
 		report(capped.text.length, fit?.toTokens);
 		return { content: [{ type: "text" as const, text }, ...images] };
@@ -182,17 +192,20 @@ export function registerCaps(
 		}
 	}
 
-	function saveFull(toolCallId: string, full: string): string | undefined {
+	/** Where the Saved output of a tool call goes. */
+	const savedPathFor = (toolCallId: string) =>
+		join(settings.masking.outputsDir, safeName(session), `${safeName(toolCallId)}.full.txt`);
+
+	/** Writes the Saved output; false when it could not be written. */
+	function saveFull(savedPath: string, full: string): boolean {
 		try {
-			const dir = join(settings.masking.outputsDir, safeName(session));
-			const savedPath = join(dir, `${safeName(toolCallId)}.full.txt`);
 			if (!existsSync(savedPath)) {
-				mkdirSync(dir, { recursive: true });
+				mkdirSync(dirname(savedPath), { recursive: true });
 				writeFileSync(savedPath, full, "utf8");
 			}
-			return savedPath;
+			return true;
 		} catch {
-			return undefined;
+			return false;
 		}
 	}
 
