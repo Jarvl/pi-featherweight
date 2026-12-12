@@ -45,14 +45,14 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Module | What it does | Context cost |
 | --- | --- | --- |
 | Context budget | Caps every prompt slot as a fraction of the window | None (hook) |
-| Tail anchor | Rebuilds the task, plan and last tool error at the end of every call | At most 5% of the window |
+| Tail anchor | Restates the task and plan after the newest tool result once the context is 40% full, kept in place so it stays cached | At most 5% of the window |
 | Output caps | Caps each tool result at 15% of the window and project instruction files at 3% | None (hook) |
-| Observation masking | Replaces old tool output with short pointers, in batches | None (hook) |
+| Observation masking | Once the context is half full, replaces old tool output with short pointers and drops old thinking, in one batch | None (hook) |
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
 | Repair and loop guard | Fixes malformed tool calls, stops repeated ones | None (hook) |
-| Completion gate | Runs the repo's typecheck, lint and tests before "done" | Failures only |
+| Completion gate | Runs the checks in the repo's AGENTS.md before "done" | Failures only |
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
 
 Every number is a setting. Values that depend on the window are stored as fractions, and model-specific values (thinking, sampling) are keyed by model id and applied automatically when the model changes.
@@ -101,6 +101,10 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "masking": {
     "enabled": true,
+    "trigger": "fill",
+    "startFraction": 0.5,
+    "targetFraction": 0.3,
+    "stripThinking": true,
     "keepTurns": 10,
     "batchTurns": 5,
     "minChars": 300,
@@ -109,6 +113,9 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "anchor": {
     "enabled": true,
+    "minFill": 0.4,
+    "refreshTurns": 8,
+    "taskChars": 1500,
     "maxFraction": 0.05,
     "planTool": true
   },
@@ -127,10 +134,8 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "gate": {
     "enabled": true,
-    "tests": true,
     "maxRounds": 3,
-    "checkTimeout": 120,
-    "testTimeout": 300,
+    "timeout": 300,
     "outputFraction": 0.05,
     "planNudge": true,
     "baseline": true
@@ -141,16 +146,19 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "syntaxCheck": true,
     "revertBrokenEdits": true,
     "hints": true,
-    "fixIndentation": true
+    "fixIndentation": true,
+    "lengthRecovery": 2
   },
   "loopGuard": {
     "enabled": true,
-    "warnAt": 2,
-    "blockAt": 3,
-    "stopAfterBlocks": 3
+    "stopAt": 8
+  },
+  "thinking": {
+    "budget": 0,
+    "field": "thinking_budget_tokens"
   },
   "models": {
-    "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10 }
+    "qwen3.5-9b": { "contextWindow": 32768, "keepTurns": 10, "thinkingBudget": 4096 }
   }
 }
 ```
@@ -173,14 +181,14 @@ Each module reads its own block of the settings file. Expand one for the details
 <details>
 <summary><b>Observation masking and idle unloading</b> &nbsp;<code>masking</code></summary>
 
-Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, `batchTurns` turns at a time so the prompt is rebuilt once per batch. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
+Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, and with `stripThinking` drops the model's thinking from those turns, which is usually most of the history. Each batch makes llama.cpp reprocess most of the prompt, so with the default `trigger` of `"fill"` a batch starts only once the context passes `startFraction` of the window, and it masks enough old turns to bring the context down to about `targetFraction`. A session below half the window is never masked. `"turns"` restores the older behaviour: a batch every `batchTurns` turns once more than `keepTurns` turns exist. The model's own tool calls stay whole, the full output is saved under `outputsDir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
 </details>
 
 <details>
 <summary><b>Tail anchor and the plan tool</b> &nbsp;<code>anchor</code></summary>
 
-The tail anchor is a short block added after the last message of every request and never saved to the session. It restates the latest request as you wrote it (a long one keeps its start and end), the plan with each step's state, and the last tool error if the most recent call failed. It is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. A plan identical to the last one is answered with a reminder to get on with the work, and a fourth plan call in a row with no other tool between is refused. Set `planTool` to false to drop the tool; the anchor then holds only the request and the error.
+The tail anchor is a short block that restates the latest request as you wrote it (up to `taskChars` characters; a long one keeps its start and end), the plan with each step's state, and any parts of files left unread. Once the context passes `minFill` of the window, it is appended to the newest tool result, and it stays there on later requests, so the prompt only grows at the end and llama.cpp keeps reusing its cache. (A block rebuilt at the very end of every request made the server reprocess the previous reply, thinking included, on every call.) A new anchor is added when its text changes, or after `refreshTurns` turns, so it stays near the end. Older copies go when masking hides their turn. The anchor is never saved to the session, and it is capped at `maxFraction` of the window. The plan comes from the `plan` tool, which the model calls with every step marked todo, doing or done. A plan identical to the last one is answered with a reminder to get on with the work, and a fourth plan call in a row with no other tool between is refused. Set `planTool` to false to drop the tool; the anchor then holds only the request and unread parts.
 
 </details>
 
@@ -203,36 +211,27 @@ pi starts compaction when the context passes the window minus its `compaction.re
 <details>
 <summary><b>Tool-call repair</b> &nbsp;<code>repair</code></summary>
 
-Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
+Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example; for a `read` of a path that doesn't exist, files with the same name in the repo; for an edit that changed nothing, where its new text already is in the file.
+
+When a reply is cut off at the output limit before it makes a tool call (usually a long stretch of thinking), pi would end the run with nothing done. Instead the model gets a short message to stop restating its reasoning and make its next tool call, up to `lengthRecovery` times per prompt (0 turns it off).
 
 </details>
 
 <details>
 <summary><b>Loop guard</b> &nbsp;<code>loopGuard</code></summary>
 
-The loop guard watches for the same tool called with the same arguments, in one prompt, with no successful `edit` or `write` since. The `warnAt`th such call gets a reminder, calls from `blockAt` on are blocked, and after `stopAfterBlocks` blocked calls the run stops with a warning. `plan` has its own guard.
+The loop guard is a last resort against runaway loops. Repeated calls run normally and the model sees each real result, since a file or the system may have changed in between. Only when the same tool is called with the same arguments `stopAt` times in a row, with no other call in between, does the run stop with a warning. `plan` has its own guard.
 
 </details>
 
 <details>
 <summary><b>Completion gate</b> &nbsp;<code>gate</code></summary>
 
-The completion gate runs the repo's checks when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, cheapest first (typecheck, then lint, then tests), with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Checks time out after `checkTimeout` seconds, or `testTimeout` for tests. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
+The completion gate runs the checks a repo's AGENTS.md lists when the model gives its final answer, if files changed since the prompt began or since the last check. Changes are seen through successful `edit` and `write` calls and, in a git repo, through `git status` and `git diff`, so changes made with `bash` count too. Checks run in the same shell as pi's `bash` tool, in the order listed, with `CI=1` so test runners run once, and stop at the first failure. The failure goes back to the model as a message with the command, its exit code and the end of its output (at most `outputFraction` of the window; longer output is saved under `masking.outputsDir`). Each check times out after `timeout` seconds. The message asks the model to fix the cause only within what your request allows, and to say so instead if a fix would go against the request or the failure is unrelated. After `maxRounds` failures in one prompt, the gate stops and warns you. Escape stops a running check. A check that cannot start (its program or shell is missing) is treated as a setup problem: the gate warns you, does not send it to the model, and stays off until pi restarts. If the model answers again without changing anything, the gate warns you instead of running the same checks. If the model made a plan during the prompt and stops with steps not done, it is reminded once first. The status line shows the checks the gate found.
 
 Many repos have tests that already fail before any change (a missing service, an old dependency). So that the model is not sent after those, the gate runs the checks once just before the model's first `edit` or `write` in a prompt, on the unchanged files, and remembers which tests, type errors and lint findings failed. It reads their names from the output of pytest, unittest and Django, TAP and `node --test` (both reporters), vitest and jest, Go, cargo, `tsc`, and `file:line: message` tools such as mypy and ruff, ignoring line numbers and timings. At the end, a check whose failures were all there before counts as passing (the gate tells you), and when there are new ones, the message lists only those and tells the model to ignore the rest. When the names can't be read, a failure counts as an old one only if both runs print a failure count (such as `ℹ fail 2` or `3 failed`) and it did not grow; otherwise it goes back to the model. The baseline is skipped when the files are as the last check run left them, so it usually costs one extra check run per prompt that edits. Set `baseline` to false to send back every failure.
 
-The gate finds checks at the root of the folder pi runs in:
-
-| Repo has | Checks |
-| --- | --- |
-| `package.json` | Its `typecheck`, `lint` and `test` scripts, with the package manager its lockfile implies; `tsc --noEmit` when there is a `tsconfig.json`, a local `tsc` and no typecheck script. A script whose tool isn't installed (no `node_modules`) is skipped, so a Python repo that keeps a `package.json` for browser tests gets its checks from its other files |
-| `pyproject.toml` | `ruff check`, `mypy` or `pyright` when configured, `pytest -q` when pytest is listed |
-| `Cargo.toml` | `cargo check`, `cargo test` |
-| `go.mod` | `go vet ./...`, `go test ./...` |
-| `.sln` or `.csproj` | `dotnet build --no-restore`, `dotnet test --no-build` |
-| `Makefile` | Its `check`, `lint` and `test` targets |
-
-Set `tests` to false to leave tests out. To choose the checks for one repo, add a block to its AGENTS.md; the commands run in the order listed:
+The gate takes its checks only from the AGENTS.md at the root of the folder pi runs in; it doesn't guess them from the repo's other files. Add a block, and the commands run in the order listed:
 
 ```markdown
 completion-checks:
@@ -240,7 +239,14 @@ completion-checks:
 - npm test -- --run
 ```
 
-`completion-checks: none` turns the gate off for that repo.
+With no block, or `completion-checks: none`, the gate doesn't run in that repo.
+
+</details>
+
+<details>
+<summary><b>Thinking budget</b> &nbsp;<code>thinking</code></summary>
+
+A small model can think for tens of thousands of tokens in one reply and run out of output room before it calls a tool. A `budget` above 0 adds a per-reply cap on thinking tokens to every request, in the request field named by `field`; `models.<id>.thinkingBudget` overrides it per model. The server must support the field; a server that does not know it ignores it. Recent llama-server builds read `thinking_budget_tokens`, but some builds then leak the cut-off reasoning into the reply ([llama.cpp issue 28182](https://github.com/ggml-org/llama.cpp/issues/28182)), so try it on your server before turning it on. Off by default.
 
 </details>
 

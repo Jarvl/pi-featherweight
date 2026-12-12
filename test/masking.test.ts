@@ -106,7 +106,7 @@ describe("masking hooks", () => {
 	const ctx = { model: { id: "m" }, sessionManager: { getSessionId: () => "sess/1" } };
 
 	it("rewrites the request, saves outputs and reports each batch once", async () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir, trigger: "turns" } });
 		const pi = fakePi();
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
@@ -131,7 +131,7 @@ describe("masking hooks", () => {
 
 	it("uses a model's own keepTurns", async () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { outputsDir: dir },
+			masking: { outputsDir: dir, trigger: "turns" },
 			models: { m: { keepTurns: 2 } },
 		});
 		const pi = fakePi();
@@ -171,7 +171,10 @@ describe("idle unloading", () => {
 
 	const setup = (overrides: Parameters<typeof mergeSettings<typeof DEFAULT_SETTINGS>>[1] = {}) => {
 		// Load every match, so these tests do not depend on ranking scores.
-		const base = mergeSettings(DEFAULT_SETTINGS, { tools: { minRelativeScore: 0 } });
+		const base = mergeSettings(DEFAULT_SETTINGS, {
+			tools: { minRelativeScore: 0 },
+			masking: { trigger: "turns" },
+		});
 		const settings = mergeSettings(base, overrides);
 		const pi = fakePi([{ name: "read", description: "Read a file" }, ...MCP]);
 		const bus = new EventBus();

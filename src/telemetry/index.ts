@@ -120,7 +120,9 @@ export function registerTelemetry(
 			session,
 			boundary: e.boundary,
 			hidden: e.hidden,
-			saved: Math.round(e.savedChars / 4),
+			saved: Math.round((e.savedChars + (e.thinkingChars ?? 0)) / 4),
+			thinking: e.thinkingChars ? Math.round(e.thinkingChars / 4) : undefined,
+			reason: e.reason,
 		});
 	});
 	bus?.on("cap", (e) => {

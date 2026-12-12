@@ -80,9 +80,16 @@ describe("anchor helpers", () => {
 	});
 
 	it("reports an error only when the most recent tool result failed", () => {
-		const failed = [result("a", "bash", "exit 1", true)];
-		expect(lastError(failed)).toEqual({ tool: "bash", text: "exit 1" });
+		const failed = [result("a", "read", "ENOENT: no such file", true)];
+		expect(lastError(failed)).toEqual({ tool: "read", text: "ENOENT: no such file" });
 		expect(lastError([...failed, result("b", "read", "ok")])).toBeUndefined();
+	});
+
+	it("does not count a shell command's non-zero exit as a failure", () => {
+		expect(
+			lastError([result("a", "bash", "(no output)\n\nCommand exited with code 1", true)]),
+		).toBeUndefined();
+		expect(lastError([result("a", "powershell", "exit 1", true)])).toBeUndefined();
 	});
 
 	it("clips to the budget, keeping start and end", () => {
@@ -106,12 +113,12 @@ describe("buildAnchor", () => {
 				{ text: "test it", status: "todo" },
 			]),
 			result("p", "plan", "Plan saved"),
-			result("b", "bash", "npm test failed", true),
+			result("b", "edit", "Could not find the exact text", true),
 		];
 		const text = buildAnchor(msgs, { maxChars: 2000, planTool: true }) ?? "";
 		expect(text).toBe(
 			"<task_anchor>\nTask: Fix the login bug\n\nPlan (1/3 done):\n[x] find it\n[>] fix it\n[ ] test it\n\n" +
-				"Last tool call failed (bash): npm test failed\n</task_anchor>",
+				"Last tool call failed (edit): Could not find the exact text\n</task_anchor>",
 		);
 	});
 
@@ -134,17 +141,12 @@ describe("buildAnchor", () => {
 });
 
 describe("anchor hook and plan tool", () => {
-	it("appends the anchor as the last message, sized from the window", async () => {
+	it("adds nothing when the request ends with the user's message", async () => {
 		const pi = fakePi();
-		registerAnchor(pi.api, DEFAULT_SETTINGS);
+		registerAnchor(pi.api, mergeSettings(DEFAULT_SETTINGS, { anchor: { minFill: 0 } }));
 		const msgs: Msg[] = [{ role: "user", content: "x".repeat(20000) }];
 		const out = await runContext(pi, msgs, { model: { id: "m", contextWindow: 10000 } });
-		expect(out).toHaveLength(2);
-		const anchor = out[1] as Msg;
-		expect(isAnchor(anchor)).toBe(true);
-		// 5% of 10,000 tokens at 4 characters each = 2,000 characters.
-		expect(((anchor.content as { text: string }[])[0]?.text ?? "").length).toBeLessThanOrEqual(2000);
-		expect(msgs).toHaveLength(1);
+		expect(out).toBe(msgs);
 	});
 
 	it("registers the plan tool, which saves steps and rejects an empty plan", async () => {

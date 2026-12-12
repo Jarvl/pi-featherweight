@@ -34,8 +34,8 @@ Of a 32K window, about 4K is fixed overhead, about 3K holds the handoff note, ab
 | Skill index | 0.3K | One line per skill; body loaded on demand | pi skills |
 | Project memory and lessons | 1K | AGENTS.md truncated with a pointer; top lessons only | `before_agent_start` |
 | Handoff note | 3K (10%) | Written at compaction, replaces old turns | `session_before_compact` |
-| Working turns | about 19K | Last 10 turns whole, older tool output masked | `context` |
-| Tail anchor | 1.5K | Task, plan, current step, any tool card; rebuilt every call | `context` |
+| Working turns | about 19K | Last 10 turns whole; past half the window, older tool output and thinking masked | `context` |
+| Tail anchor | 1.5K | Task, plan, current step, any tool card; appended after the newest tool result past 40% of the window, then kept | `context` |
 | One tool result | 4.8K (15%) | Head kept, rest replaced with a "read lines N to M" hint | `tool_result` |
 | Response headroom | 4K | Thinking (capped) then the tool call | pi settings, llama.cpp |
 
@@ -75,9 +75,11 @@ Each model call is assembled from most stable to least stable, so the cached pre
 1. **Stable prefix:** system prompt, active tool schemas, skill index, capped AGENTS.md and top lessons. This changes only between sessions, or once when a catalog tool is activated.
 2. **Handoff note**, if a compaction has happened.
 3. **Working turns:** messages and tool results since the last handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line placeholder that points to the saved output file.
-4. **Tail anchor:** the task near-verbatim, the plan with each step's state (written by the model through a small `plan` tool), any tool card a rule triggered, and the last error. Capped at 5% of the window. Rebuilt on every call and never saved into history, so the cache always covers everything above it.
+4. **Tail anchor:** the task (its first 1,500 characters, keeping start and end), the plan with each step's state (written by the model through a small `plan` tool), any tool card a rule triggered, and unread parts of files. Capped at 5% of the window. Once the context passes 40% of the window, it is appended to the newest tool result and kept there on later requests; a new copy is added when its text changes or every 8 turns, and old copies go with masked turns. Never saved to the session.
 
-Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. It runs in batches, for example the oldest 5 turns at once, so each batch breaks the cache once instead of on every turn. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate at half the cost, and it costs no model call.
+The anchor is append-only because of what the SWE-bench run showed. A block rebuilt at the very end of every request sits between the history and the model's reply, so on the next call llama.cpp has to roll back past it and reprocess the previous reply, thinking included. Featherweight runs reprocessed 6 to 8 times as many prompt tokens as stock pi this way: a median of 1,339 vs 136 uncached tokens per call on Ornith-1.5-35B-A3B, and 2,046 vs 433 on Qwen 4. The research behind the anchor found that the end of the prompt matters most past about half the window, so below 40% it is left out.
+
+Masking runs in the `context` hook and changes only what is sent; pi's session file keeps every output whole. Each batch rewrites earlier context, so the server reprocesses most of the prompt: 14K to 20K tokens per batch in the SWE-bench run, to remove 0.2K to 4K. With a local prefix cache, tokens already cached cost almost nothing, so masking saves context space, not compute; the "half the cost" result it is based on counts billed input tokens. So a batch starts only once the context passes half the window, and it masks enough old turns to bring the context down to about 30%, which makes batches rare. Masked turns also lose their thinking: both models tested keep thinking in the history, and it was 60 to 80% of everything the model saw again, which masking tool output alone never touched. Idle tool unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate, and it costs no model call.
 
 Tool output is capped as it arrives. A result over 15% of the window, counted in real tokens with llama.cpp's `/tokenize`, is cut to whole lines. A file read keeps its head and points back to the file at the next offset. Command output keeps its tail, where errors are. Anything else keeps its head, and its full output is saved to a session file on disk. If counting fails, the cap falls back to 4 characters per token.
 
@@ -98,21 +100,7 @@ A task ends only when the completion gate passes. When the model says it is done
 
 ### Completion checks
 
-pi has no completion checks of its own; this module is based on the completion controls in [Mingbird](https://arxiv.org/pdf/2610.02001). A check is a shell command with a kind (typecheck, lint or test) and a timeout. The gate detects checks from the repo's own files when a session starts, shows them in the status line, and runs them only when the model says it is done and files have changed. Full builds are left out by default because they are slow, and a typecheck catches the same compile errors much faster.
-
-| Repo has | Checks detected |
-| --- | --- |
-| `package.json` | Its `typecheck`, `lint` and `test` scripts, run with the package manager its lockfile implies (npm, pnpm, yarn or bun) |
-| `tsconfig.json` with no typecheck script | `tsc --noEmit` |
-| `pyproject.toml` | `ruff check`, `mypy` or `pyright` if configured, `pytest -q` if pytest is a dependency |
-| `Cargo.toml` | `cargo check`, then `cargo test` |
-| `go.mod` | `go vet ./...`, then `go test ./...` |
-| `.sln` or `.csproj` | `dotnet build --no-restore` (the only compile check .NET has), then `dotnet test --no-build` |
-| `Makefile` | Its `check`, `lint` and `test` targets, if present |
-
-Checks run cheapest first and stop at the first failure. Commands run through the same shell as pi's `bash` tool. A slow test suite can be narrowed to tests related to the changed files where the runner supports it, such as `vitest related` or `jest --findRelatedTests`.
-
-To override detection in one repo, add a block to its AGENTS.md:
+pi has no completion checks of its own; this module is based on the completion controls in [Mingbird](https://arxiv.org/pdf/2610.02001). A check is a shell command from the repo's AGENTS.md. The gate takes checks only from there, never guessing them from package.json, a Makefile, tox.ini and the like, shows them in the status line, and runs them only when the model says it is done and files have changed.
 
 ```markdown
 completion-checks:
@@ -120,7 +108,7 @@ completion-checks:
 - npm test -- --run
 ```
 
-`completion-checks: none` turns the gate off for that repo. When a task changes no code, or a repo has no checks, the gate falls back to re-showing the task and the plan's done criteria and asking the model to confirm each one.
+With no block, or `completion-checks: none`, the gate doesn't run. When a task changes no code, or a repo has no checks, the gate falls back to re-showing the task and the plan's done criteria and asking the model to confirm each one.
 
 Lint-on-edit is separate and much smaller: a syntax check of the one edited file using the language's parser, which takes milliseconds.
 
@@ -202,7 +190,7 @@ Speed comes mostly from not reprocessing the prompt. With a stable prefix and ll
 
 - **Prefix reuse.** One llama.cpp slot per session, with prompt caching on. Only masking batches (which also carry idle tool unloading), tool loads and compaction rewrite earlier context, and all are planned or bounded.
 - **Smaller KV cache.** Run at 32K with flash attention and a q8_0 KV cache. The VRAM this frees goes to speed, or to a larger model later.
-- **Thinking on, with a cap.** llama.cpp turns thinking off by default for Qwen3.5 9B and smaller. The harness turns it on and sets a small default per-turn budget. A `/think` command raises it for a planning-heavy turn.
+- **Thinking on, with a cap.** llama.cpp turns thinking off by default for Qwen3.5 9B and smaller. The harness can add a per-reply thinking budget to each request (`thinking.budget`, per model `thinkingBudget`, sent as llama-server's `thinking_budget_tokens`); it is off until tested on the server. In the SWE-bench run one reply thought for 16,384 tokens, hit the output limit and ended the run with no patch. A `/think` command to raise the budget for a planning-heavy turn is not built.
 - **Model presets.** Qwen's recommended settings for precise coding with thinking: temperature 0.6, top_p 0.95, top_k 20, presence penalty 0.
 - **Side jobs off the main model.** Handoff notes, ranking catalog search results and summarizing long outputs can go to a small fast model if one fits in VRAM. If not, the main model does them.
 - **Escalation, not default.** A `/big` command switches the router to a 64K window or a stronger model for one hard task, then returns to the default.
@@ -250,7 +238,7 @@ The task set starts with 10 to 15 real tasks, each with a check that can run una
 2. **Tail anchor and caps.** Tail anchor with a `plan` tool, tool output cap, AGENTS.md cap. Built. The rewrite of the system prompt into 12 rules or fewer was split out and is not built yet.
 3. **Observation masking, then handoff compaction**, replacing pi's default for small windows. Built. The harness writes the task, plan, files and tools-in-use parts of the note; the model writes status, facts, changes and dead ends. The tool results kept after a handoff are ones the model has not read yet, so they stay, cut to a shared 10% of the window, and the first request after a handoff stays under 20K at 64K.
 4. **Lean tool interface, tool-call repair and the repetition guard.** Repair and the guard are built: duplicate-line warnings on edits, syntax checks that undo edits breaking a file that parsed before, hints on edit-not-found, unknown-tool and schema errors, and a reminder-then-block ladder for identical calls. The read and search interface changes are not built.
-5. **Completion gate.** Built, in pi's `turn_end` hook on a turn that ends with a final answer, where the run is still active so Escape stops a running check. It runs the detected or AGENTS.md checks when the model gives its final answer and files changed, sends the first failure back (at most 3 rounds per prompt), and reminds the model once about unfinished plan steps. A baseline run before the first edit of a prompt lets failures that were already there pass, and the message names only new ones. Narrowing tests to related files, lint-on-edit, and confirming done criteria when no code changed are not built.
+5. **Completion gate.** Built, in pi's `turn_end` hook on a turn that ends with a final answer, where the run is still active so Escape stops a running check. It runs the AGENTS.md checks when the model gives its final answer and files changed, sends the first failure back (at most 3 rounds per prompt), and reminds the model once about unfinished plan steps. A baseline run before the first edit of a prompt lets failures that were already there pass, and the message names only new ones. Narrowing tests to related files, lint-on-edit, and confirming done criteria when no code changed are not built.
 6. **Allowlist and integrations:** the allowlist and tool catalog (built early, because the first measurements showed tool schemas were the largest prompt slot), then skills for common CLIs.
 7. **Speed extras and the lessons file:** side-model jobs, the `/big` command, and itemized lessons.
 

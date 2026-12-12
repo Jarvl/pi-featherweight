@@ -145,7 +145,7 @@ export function registerGate(
 	if (!cfg.enabled) return;
 	const run = opts.run ?? shellRunner(pi);
 	const fingerprint = opts.fingerprint ?? gitFingerprint(pi);
-	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd, { tests: cfg.tests }));
+	const detect = opts.detect ?? ((cwd: string) => detectChecks(cwd));
 
 	let detected: Detected = { checks: [], source: "none" };
 	let detectedFor = "";
@@ -183,9 +183,8 @@ export function registerGate(
 			? "checks: off (AGENTS.md)"
 			: d.checks.length
 				? `checks: ${d.checks.map((c) => (c.kind === "custom" ? c.command : c.kind)).join(", ")}`
-				: "checks: none found";
-	const timeoutFor = (check: Check) =>
-		check.kind === "test" || check.kind === "custom" ? cfg.testTimeout : cfg.checkTimeout;
+				: "checks: none in AGENTS.md";
+	const timeoutFor = (_check: Check) => cfg.timeout;
 	const setStatus = (ctx: ExtensionContext, text: string | undefined) => {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, text);
 	};
@@ -389,7 +388,7 @@ export function registerGate(
 						.join("\n")}${fresh.length > 20 ? `\n- ... and ${fresh.length - 20} more` : ""}`
 				: "";
 		return send(
-			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}.${newOnes}\n${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), or the failure is unrelated to your task, do not change anything; say so in your final answer.`,
+			`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` ${how}.${newOnes}\n${shown}\n\`\`\`\n${tail.text}\n\`\`\`\nFix the cause within the limits of the user's request: change only what the request allows. If a fix would go against the request (for example, files the user said not to touch), the failure is unrelated to your task, or a failing test checks the old behaviour that the request asks you to change, do not change anything; say so briefly in your final answer.`,
 			{ kind: "check", command: check.command, code: result.code, round: rounds, newFailures: fresh },
 		);
 	});

@@ -48,6 +48,8 @@ The model then thinks within a capped budget and emits a tool call that the serv
 
 Two rules pull against each other: fewer tools (rule 4) versus a stable prefix (rule 13). The fix is to keep the tool set fixed for a session and change it only between sessions. Masking has the same tension; masking in batches means the cache breaks once per batch instead of on every turn.
 
+Measured on a local server, rule 13 wins below half the window. In a SWE-bench Verified run (Ornith-1.5-35B-A3B and Qwen 4, stock pi vs featherweight), a tail anchor rebuilt at the end of every call and masking every 5 turns made the server reprocess 6 to 8 times as many prompt tokens as stock, and runs took about twice as long. The studies behind rules 2 and 5 do not cover this cost: position effects appear past about half the window, and masking's savings were counted in billed tokens, while a local prefix cache makes cached tokens nearly free. So the anchor is appended once and kept (append-only), and both it and masking start only past a fill level. Thinking, which both models keep in the history, was most of the context, so masked turns drop it too.
+
 ## What to test
 
 Most of these studies used larger models than a 9B, so each rule needs checking on the target setup.

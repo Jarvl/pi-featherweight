@@ -13,9 +13,12 @@ import { EventBus } from "./events.ts";
 import { registerGate } from "./gate/index.ts";
 import { registerHandoff } from "./handoff/index.ts";
 import { registerMasking } from "./masking/index.ts";
+import { MaskState } from "./masking/state.ts";
 import { registerLoopGuard, registerRepair } from "./repair/index.ts";
+import { registerLengthRecovery } from "./repair/length.ts";
 import { loadSettings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
+import { registerThinking } from "./thinking.ts";
 import { registerTools } from "./tools/index.ts";
 
 export default function featherweight(pi: ExtensionAPI): void {
@@ -26,15 +29,19 @@ export default function featherweight(pi: ExtensionAPI): void {
 		);
 	}
 	const bus = new EventBus();
-	registerTools(pi, settings, bus);
+	// Masking, idle tool unloading and the anchor share when a masking batch happens.
+	const mask = new MaskState();
+	registerTools(pi, settings, bus, mask);
 	registerLoopGuard(pi, settings, bus);
 	registerRepair(pi, settings, bus);
+	registerLengthRecovery(pi, settings, bus);
 	const unread = new UnreadTracker();
 	registerCaps(pi, settings, bus, { unread });
-	registerMasking(pi, settings, bus);
+	registerMasking(pi, settings, bus, mask);
 	registerHandoff(pi, settings, bus);
 	registerGate(pi, settings, bus);
 	// The anchor must be the last context handler, so it lands after every other change.
-	registerAnchor(pi, settings, unread);
+	registerAnchor(pi, settings, unread, mask);
+	registerThinking(pi, settings);
 	registerTelemetry(pi, settings, bus);
 }

@@ -12,8 +12,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EventBus } from "../events.ts";
-import { keepTurnsFor } from "../masking/index.ts";
+import { contextTokens } from "../fill.ts";
 import { countAssistantTurns, maskBoundary } from "../masking/mask.ts";
+import { keepTurnsFor, MaskState } from "../masking/state.ts";
 import type { Settings } from "../settings.ts";
 import {
 	CATALOG_TOOL_NAME,
@@ -33,7 +34,12 @@ export const CATALOG_DESCRIPTION =
 const sameSet = (a: readonly string[], b: readonly string[]) =>
 	a.length === b.length && a.every((x) => b.includes(x));
 
-export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
+export function registerTools(
+	pi: ExtensionAPI,
+	settings: Settings,
+	bus?: EventBus,
+	mask: MaskState = new MaskState(),
+): void {
 	const cfg = settings.tools;
 	if (!cfg.enabled) return;
 
@@ -172,10 +178,16 @@ export function registerTools(pi: ExtensionAPI, settings: Settings, bus?: EventB
 
 	// A change to the tool set made in turn_end applies to the next request. Unload there, and only
 	// when that request also starts a masking batch, so both changes share one prompt rebuild.
-	pi.on("turn_end", (_event, ctx) => {
+	pi.on("turn_end", (event, ctx) => {
 		if (cfg.idleTurns <= 0 || loaded.size === 0) return undefined;
 		const next = turns + 1;
-		if (settings.masking.enabled) {
+		if (settings.masking.enabled && settings.masking.trigger === "fill") {
+			// The next request holds this reply and its tool results; ask masking whether it is due.
+			const tokens = contextTokens(
+				[event?.message, ...(event?.toolResults ?? [])].filter(Boolean) as never[],
+			);
+			if (!mask.due(settings, ctx.model, next, tokens)) return undefined;
+		} else if (settings.masking.enabled) {
 			const keep = keepTurnsFor(settings, ctx.model?.id);
 			const batch = settings.masking.batchTurns;
 			if (maskBoundary(next, keep, batch) <= maskBoundary(turns, keep, batch)) return undefined;
