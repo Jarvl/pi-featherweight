@@ -118,6 +118,36 @@ describe("indentation repair", () => {
 		expect(r?.newText).toBe('\tif (!text) {\n\t\treturn "";\n\t}\n\treturn text;\n}');
 	});
 
+	it("puts a new line deeper than any old line inside the matched block's offset", () => {
+		// The model wrote the block one level too shallow and wrapped it in a new `if`.
+		const py = "def f():\n    if a:\n        pass\n";
+		const r = repairIndentation(py, {
+			oldText: "if a:\n    pass",
+			newText: "if b:\n    if a:\n        pass",
+		});
+		expect(r?.newText).toBe("    if b:\n        if a:\n            pass");
+	});
+
+	it("takes one level from the step between two matched lines, not from the block's offset", () => {
+		const py = "class C:\n    def f(self):\n        if a:\n            pass\n";
+		const r = repairIndentation(py, {
+			oldText: "if a:\n    pass",
+			newText: "if b:\n    if a:\n        if c:\n            pass",
+		});
+		expect(r?.newText).toBe(
+			"        if b:\n            if a:\n                if c:\n                    pass",
+		);
+	});
+
+	it("keeps the model's own nesting when the old text has a single indentation", () => {
+		const py = "def f():\n    x = load()\n    return compute(x)\n";
+		const r = repairIndentation(py, {
+			oldText: "x = load()\nreturn compute(x)",
+			newText: "x = load()\nif x:\n    return compute(x)",
+		});
+		expect(r?.newText).toBe("    x = load()\n    if x:\n        return compute(x)");
+	});
+
 	it("leaves exact matches, missing text and ambiguous matches alone", () => {
 		expect(repairIndentation(file, { oldText: "\treturn text;", newText: "x" })).toBeUndefined();
 		expect(repairIndentation(file, { oldText: "  return nothing;", newText: "x" })).toBeUndefined();

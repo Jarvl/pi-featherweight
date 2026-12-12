@@ -204,21 +204,36 @@ export function repairIndentation(
 		map.set(from, to);
 	}
 	// For indentation the old text never used, convert by units (for example 4 spaces to a tab).
-	const unit = (xs: string[]) => xs.filter(Boolean).sort((a, b) => a.length - b.length)[0];
-	const oldUnit = unit([...map.keys()].filter((k) => k !== ""));
-	const fileUnit = unit([...map.values()].filter((v) => v !== ""));
+	// One unit is the step between two mapped indentations, the shortest there is.
+	const pairs = [...map].sort((x, y) => x[0].length - y[0].length);
+	let oldUnit: string | undefined;
+	let fileUnit: string | undefined;
+	for (const [i, [shallow, shallowTo]] of pairs.entries())
+		for (const [deep, deepTo] of pairs.slice(i + 1)) {
+			if (!deep.startsWith(shallow) || !deepTo.startsWith(shallowTo) || deepTo === shallowTo) continue;
+			const step = deep.slice(shallow.length);
+			if (oldUnit !== undefined && step.length >= oldUnit.length) continue;
+			oldUnit = step;
+			fileUnit = deepTo.slice(shallowTo.length);
+		}
+	// With one indentation mapped there is no step. Measure it from no indentation, unless the file
+	// only adds to what the old text has: then the extra is an offset, and no unit is known.
+	const only = pairs.length === 1 ? pairs[0] : undefined;
+	if (only?.[0] && !only[1].startsWith(only[0])) [oldUnit, fileUnit] = only;
 	const reindent = (l: string) => {
 		if (l.trim() === "") return l;
 		const ind = indentOf(l);
 		const mapped = map.get(ind);
 		if (mapped !== undefined) return mapped + l.slice(ind.length);
-		if (
-			oldUnit &&
-			fileUnit &&
-			ind.length % oldUnit.length === 0 &&
-			ind === oldUnit.repeat(ind.length / oldUnit.length)
-		)
-			return fileUnit.repeat(ind.length / oldUnit.length) + l.slice(ind.length);
+		// Count units from the deepest mapped indentation this one extends, so the line keeps the
+		// offset of the matched block; from nothing when it extends none.
+		const base = pairs.filter(([k]) => ind.startsWith(k)).at(-1);
+		const extra = ind.slice(base?.[0].length ?? 0);
+		const rest = l.slice(ind.length);
+		if (!oldUnit || fileUnit === undefined) return base ? base[1] + extra + rest : l;
+		const units = extra.length / oldUnit.length;
+		if (Number.isInteger(units) && extra === oldUnit.repeat(units))
+			return (base?.[1] ?? "") + fileUnit.repeat(units) + rest;
 		return l;
 	};
 	// Blank lines dropped around the old text are dropped around the new text too.
