@@ -21,7 +21,7 @@ import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import { currentPlan, PLAN_TOOL_NAME, type PlanStep } from "../transcript.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
-import { failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
+import { ANSI, failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
 
 export interface RunResult {
 	/** Exit code; null when the check could not run or was killed. */
@@ -94,9 +94,6 @@ function gitFingerprint(pi: ExtensionAPI): (cwd: string) => Promise<string | und
 		}
 	};
 }
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI escapes from check output
-const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
 /** The end of a check's output, cut at a line, within `maxChars`. */
 export function tailOf(output: string, maxChars: number): { text: string; cut: boolean } {
@@ -185,9 +182,8 @@ export function registerGate(
 		d.source === "off"
 			? "checks: off (AGENTS.md)"
 			: d.checks.length
-				? `checks: ${d.checks.map((c) => (c.kind === "custom" ? c.command : c.kind)).join(", ")}`
+				? `checks: ${d.checks.map((c) => c.command).join(", ")}`
 				: "checks: none in AGENTS.md";
-	const timeoutFor = (_check: Check) => cfg.timeout;
 	const setStatus = (ctx: ExtensionContext, text: string | undefined) => {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, text);
 	};
@@ -227,7 +223,7 @@ export function registerGate(
 			}
 			setStatus(ctx, `checks: baseline ${check.command}`);
 			const signal = ctx.signal;
-			const result = await run(check.command, ctx.cwd, { timeoutSeconds: timeoutFor(check), signal });
+			const result = await run(check.command, ctx.cwd, { timeoutSeconds: cfg.timeout, signal });
 			if (signal?.aborted || ctx.signal?.aborted) break;
 			ran++;
 			if (couldNotStart(result) === undefined) baseline.set(check.command, outcomeOf(result));
@@ -298,7 +294,7 @@ export function registerGate(
 		for (const check of d.checks) {
 			setStatus(ctx, `checks: running ${check.command}`);
 			const signal = ctx.signal;
-			const result = await run(check.command, ctx.cwd, { timeoutSeconds: timeoutFor(check), signal });
+			const result = await run(check.command, ctx.cwd, { timeoutSeconds: cfg.timeout, signal });
 			if (signal?.aborted || ctx.signal?.aborted) {
 				setStatus(ctx, statusText(d));
 				return undefined;
@@ -368,7 +364,7 @@ export function registerGate(
 		const file = tail.cut ? outputs.save({ kind: "check" }, result.output) : undefined;
 		const saved = file ? ` The full output is saved to ${file}.` : "";
 		const how = result.timedOut
-			? `timed out after ${timeoutFor(check)} s`
+			? `timed out after ${cfg.timeout} s`
 			: result.code === null
 				? "could not run"
 				: `failed with exit code ${result.code}`;

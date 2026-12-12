@@ -5,7 +5,7 @@
  */
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI escapes from check output
-const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+export const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
 /** Lines naming one failed test. When a check prints any, only these count. */
 const TEST_PATTERNS: RegExp[] = [

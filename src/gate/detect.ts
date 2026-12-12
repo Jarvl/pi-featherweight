@@ -6,17 +6,15 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type CheckKind = "typecheck" | "lint" | "test" | "custom";
-
 export interface Check {
-	kind: CheckKind;
+	kind: "custom";
 	command: string;
 }
 
 export interface Detected {
 	checks: Check[];
 	/** Where the checks came from, for the status line. */
-	source: "agents" | "detected" | "off" | "none";
+	source: "agents" | "off" | "none";
 }
 
 function read(path: string): string | undefined {

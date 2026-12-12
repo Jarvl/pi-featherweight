@@ -90,10 +90,10 @@ describe("gate hook", () => {
 			fingerprint: async () => tree,
 			detect: () => ({
 				checks: [
-					{ kind: "typecheck", command: "npm run typecheck" },
-					{ kind: "test", command: "npm test" },
+					{ kind: "custom", command: "npm run typecheck" },
+					{ kind: "custom", command: "npm test" },
 				],
-				source: "detected",
+				source: "agents",
 			}),
 		});
 		const notify = vi.fn();
@@ -149,7 +149,7 @@ describe("gate hook", () => {
 	it("shows the checks it found in the status line", async () => {
 		const { pi, ctx, setStatus } = setup([]);
 		await pi.emit("session_start", {}, ctx);
-		expect(setStatus).toHaveBeenCalledWith("fw-gate", "checks: typecheck, test");
+		expect(setStatus).toHaveBeenCalledWith("fw-gate", "checks: npm run typecheck, npm test");
 	});
 
 	it("does nothing when no files changed", async () => {
