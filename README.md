@@ -165,7 +165,7 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
 
 </details>
 
-Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. The tail anchor and telemetry's prompt slots use 4 characters per token.
+Fractions are of the model's window: `models.<id>.contextWindow` if set, otherwise the window pi reports for the model, otherwise 32,768 tokens. Where text is not counted, it is estimated at 4 characters per token: characters round up to tokens and tokens round down to characters, so an estimated part never exceeds its budget. Telemetry records the window that was used, with `window_default` set when it was the 32,768 fallback.
 
 ## How the modules work
 

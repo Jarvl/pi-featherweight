@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { capContextFilesTokens, capHead, capTail, fitTokens } from "../src/caps/cap.ts";
 import { registerCaps } from "../src/caps/index.ts";
-import { serverRoot, tokenCounter } from "../src/caps/tokenize.ts";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -18,79 +17,6 @@ const qwenLike = (text: string) => {
 const count = async (text: string) => qwenLike(text);
 const numbers = (n: number) => Array.from({ length: n }, (_, i) => `${100000 + i} ${200000 + i}`).join("\n");
 const prose = (n: number) => Array.from({ length: n }, () => "the quick brown fox jumps over it").join("\n");
-
-describe("tokenCounter", () => {
-	it("posts to the server root's /tokenize with the model id", async () => {
-		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tokens: [1, 2, 3] })));
-		const counter = tokenCounter(
-			{ id: "qwen3.5-9b", baseUrl: "http://127.0.0.1:9931/v1" },
-			{ fetchImpl: fetchImpl as never, failures: new Map() },
-		);
-		expect(await counter("hello")).toBe(3);
-		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-		expect(url).toBe("http://127.0.0.1:9931/tokenize");
-		expect(JSON.parse(String(init.body))).toEqual({
-			model: "qwen3.5-9b",
-			content: "hello",
-			add_special: false,
-		});
-	});
-
-	it("returns undefined on failure and then skips the server for a while", async () => {
-		const fetchImpl = vi.fn(async () => new Response("not found", { status: 404 }));
-		const counter = tokenCounter(
-			{ id: "m", baseUrl: "http://localhost:1/v1" },
-			{ fetchImpl: fetchImpl as never, failures: new Map() },
-		);
-		expect(await counter("a")).toBeUndefined();
-		expect(await counter("b")).toBeUndefined();
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
-		expect(await tokenCounter(undefined)("a")).toBeUndefined();
-	});
-
-	it("sends the provider's API key and headers that pi resolves", async () => {
-		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tokens: [1] })));
-		const counter = tokenCounter(
-			{ id: "m", baseUrl: "http://ignored/v1" },
-			{
-				fetchImpl: fetchImpl as never,
-				failures: new Map(),
-				auth: async () => ({
-					apiKey: "sk-test",
-					headers: { "x-extra": "1" },
-					baseUrl: "http://0.0.0.0:9931/v1",
-				}),
-			},
-		);
-		expect(await counter("a")).toBe(1);
-		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-		expect(url).toBe("http://0.0.0.0:9931/tokenize");
-		expect(init.headers).toMatchObject({ authorization: "Bearer sk-test", "x-extra": "1" });
-	});
-
-	it("still tries without a key when resolving auth fails", async () => {
-		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tokens: [1, 2] })));
-		const counter = tokenCounter(
-			{ id: "m", baseUrl: "http://h/v1" },
-			{
-				fetchImpl: fetchImpl as never,
-				failures: new Map(),
-				auth: async () => {
-					throw new Error("no auth");
-				},
-			},
-		);
-		expect(await counter("a")).toBe(2);
-		expect((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].headers).not.toHaveProperty(
-			"authorization",
-		);
-	});
-
-	it("finds the server root", () => {
-		expect(serverRoot("http://h:1/v1/")).toBe("http://h:1");
-		expect(serverRoot("http://h:1")).toBe("http://h:1");
-	});
-});
 
 describe("fitTokens", () => {
 	it("cuts digit-heavy text much harder than 4 characters per token would", async () => {

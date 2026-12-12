@@ -4,6 +4,7 @@
  */
 
 import type { ToolInfo } from "@earendil-works/pi-coding-agent";
+import { tokensForChars } from "../budget/index.ts";
 import type { SearchDocument } from "./rank.ts";
 
 export const CATALOG_TOOL_NAME = "tool_search";
@@ -101,5 +102,5 @@ export function schemaTokens(tool: Pick<ToolInfo, "name" | "description" | "para
 		description: tool.description,
 		parameters: tool.parameters,
 	});
-	return Math.ceil(json.length / 4);
+	return tokensForChars(json.length);
 }

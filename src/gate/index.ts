@@ -18,8 +18,9 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { latestPlan, type PlanStep } from "../anchor/anchor.ts";
+import { tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
-import { charsFor, type Settings, windowFor } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import { type Check, type Detected, detectChecks } from "./detect.ts";
 import { failureCount, failureNames, newFailures, type Outcome } from "./failures.ts";
 
@@ -360,7 +361,7 @@ export function registerGate(
 		rounds++;
 		bus?.emit("gate", { result: "fail", check: check.command, round: rounds, ms });
 
-		const maxChars = charsFor(windowFor(settings, ctx.model) * cfg.outputFraction);
+		const maxChars = tokenBudget(settings, ctx).chars(cfg.outputFraction);
 		const tail = tailOf(result.output, maxChars);
 		let saved = "";
 		if (tail.cut) {

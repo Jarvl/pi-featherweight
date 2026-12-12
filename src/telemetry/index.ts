@@ -4,10 +4,9 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type CountTokens, type RequestAuth, type TokenModel, tokenCounter } from "../caps/tokenize.ts";
+import { type MakeCounter, type TokenBudget, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import type { Settings } from "../settings.ts";
-import { settingsForModel } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
 import {
@@ -44,9 +43,15 @@ function loadedTools(result: unknown): string[] | undefined {
 	return Array.isArray(loaded) && loaded.every((x) => typeof x === "string") ? loaded : undefined;
 }
 
+/** The Window a record's numbers were measured against, marked when no one declared it. */
+const windowUsed = (budget: TokenBudget) => ({
+	window: budget.window,
+	window_default: budget.windowSource === "default" || undefined,
+});
+
 export interface TelemetryOptions {
 	/** Builds the token counter for a model; tests replace it. */
-	counter?: (model: TokenModel | undefined, auth: () => Promise<RequestAuth | undefined>) => CountTokens;
+	counter?: MakeCounter;
 }
 
 export function registerTelemetry(
@@ -55,7 +60,6 @@ export function registerTelemetry(
 	bus?: EventBus,
 	opts: TelemetryOptions = {},
 ): void {
-	const makeCounter = opts.counter ?? ((model, auth) => tokenCounter(model, { auth }));
 	// The system prompt and tool set rarely change, so each is counted once per distinct text.
 	const counts = new Map<ExactSlot, { key: string; tokens: Promise<number | undefined> }>();
 	const cfg = settings.telemetry;
@@ -120,8 +124,8 @@ export function registerTelemetry(
 			session,
 			boundary: e.boundary,
 			hidden: e.hidden,
-			saved: Math.round((e.savedChars + (e.thinkingChars ?? 0)) / 4),
-			thinking: e.thinkingChars ? Math.round(e.thinkingChars / 4) : undefined,
+			saved: tokensForChars(e.savedChars + (e.thinkingChars ?? 0)),
+			thinking: e.thinkingChars ? tokensForChars(e.thinkingChars) : undefined,
 			reason: e.reason,
 		});
 	});
@@ -131,8 +135,8 @@ export function registerTelemetry(
 			ev: "cap",
 			session,
 			tool: e.tool,
-			from: e.fromTokens ?? Math.round(e.fromChars / 4),
-			to: e.toTokens ?? Math.round(e.toChars / 4),
+			from: e.fromTokens ?? tokensForChars(e.fromChars),
+			to: e.toTokens ?? tokensForChars(e.toChars),
 			counted: e.fromTokens !== undefined || undefined,
 		});
 	});
@@ -169,13 +173,12 @@ export function registerTelemetry(
 		session = ctx.sessionManager.getSessionId();
 		lastToolset = "";
 		refreshToolSources();
-		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
 		void log.append({
 			t: now(),
 			ev: "session",
 			session,
 			kind: "start",
-			detail: { reason: event.reason, model: ctx.model?.id, window },
+			detail: { reason: event.reason, model: ctx.model?.id, ...windowUsed(tokenBudget(settings, ctx)) },
 		});
 		void log.prune(cfg.retentionDays).catch(() => {});
 	});
@@ -196,12 +199,8 @@ export function registerTelemetry(
 			const key = `${ctx.model?.id ?? ""}\n${text}`;
 			let entry = counts.get(slot);
 			if (entry?.key !== key) {
-				const count = makeCounter(ctx.model, async () => {
-					if (!ctx.model || !ctx.modelRegistry) return undefined;
-					const r = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-					return r.ok ? { apiKey: r.apiKey, headers: r.headers, baseUrl: r.baseUrl } : undefined;
-				});
-				entry = { key, tokens: text ? count(text).catch(() => undefined) : Promise.resolve(0) };
+				const { count } = tokenBudget(settings, ctx, opts);
+				entry = { key, tokens: text ? count(text) : Promise.resolve(0) };
 				counts.set(slot, entry);
 			}
 			exact[slot] = entry.tokens;
@@ -228,13 +227,12 @@ export function registerTelemetry(
 			const n = await call.exact?.[slot];
 			if (n !== undefined) exact[slot] = n;
 		}
-		const window = settingsForModel(settings, ctx.model?.id).contextWindow ?? ctx.model?.contextWindow;
 		void log.append({
 			t: now(),
 			ev: "call",
 			session,
 			model: msg.model,
-			window,
+			...windowUsed(tokenBudget(settings, ctx)),
 			slots: slotsToTokens(call.slotChars ?? { system: 0, tools: 0, turns: 0 }, prompt || undefined, exact),
 			est: call.slotChars ? estimateTokens(call.slotChars) : undefined,
 			prompt,

@@ -319,17 +319,3 @@ export function settingsForModel(settings: Settings, modelId: string | undefined
 	const specific = modelId ? settings.models[modelId] : undefined;
 	return mergeSettings(settings.modelDefaults, specific);
 }
-
-/** Fallback when neither the settings nor pi know the model's context window. */
-export const DEFAULT_WINDOW = 32768;
-
-/** The context window in tokens for the active model: settings override, then pi's model entry. */
-export function windowFor(
-	settings: Settings,
-	model: { id?: string; contextWindow?: number } | undefined,
-): number {
-	return settingsForModel(settings, model?.id).contextWindow ?? model?.contextWindow ?? DEFAULT_WINDOW;
-}
-
-/** Rough characters for a token budget, at about 4 characters per token. */
-export const charsFor = (tokens: number) => Math.max(0, Math.floor(tokens * 4));

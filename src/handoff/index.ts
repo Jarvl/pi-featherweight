@@ -13,9 +13,9 @@ import {
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
 import { clip } from "../anchor/anchor.ts";
-import { type CountTokens, type RequestAuth, type TokenModel, tokenCounter } from "../caps/tokenize.ts";
+import { charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
-import { charsFor, type Settings, windowFor } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import {
 	buildNote,
 	cleanBody,
@@ -50,7 +50,7 @@ export interface HandoffOptions {
 	/** Writes the model's part of the note; tests replace it. */
 	write?: (req: WriteRequest, ctx: ExtensionContext) => Promise<WriteResult>;
 	/** Builds the token counter for a model; tests replace it. */
-	counter?: (model: TokenModel | undefined, auth: () => Promise<RequestAuth | undefined>) => CountTokens;
+	counter?: MakeCounter;
 }
 
 type Msg = { role: string; content?: unknown; summary?: unknown; toolCallId?: string; toolName?: string };
@@ -94,13 +94,6 @@ export function registerHandoff(
 	const cfg = settings.handoff;
 	if (!cfg.enabled) return;
 	const write = opts.write ?? writeWithModel;
-	const makeCounter = opts.counter ?? ((model, auth) => tokenCounter(model, { auth }));
-	const counterFor = (ctx: ExtensionContext) =>
-		makeCounter(ctx.model, async () => {
-			if (!ctx.model) return undefined;
-			const r = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-			return r.ok ? { apiKey: r.apiKey, headers: r.headers, baseUrl: r.baseUrl } : undefined;
-		});
 	const allowed = new Set(settings.tools.allow);
 	let session = "unknown";
 	let sincePrompt = 0;
@@ -115,10 +108,11 @@ export function registerHandoff(
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
-		const window = windowFor(settings, ctx.model);
+		const budget = tokenBudget(settings, ctx, opts);
 		const prep = event.preparation;
 		// pi compacts at window - reserveTokens; below our threshold, wait.
-		if (event.reason === "threshold" && prep.tokensBefore < cfg.threshold * window) return { cancel: true };
+		if (event.reason === "threshold" && prep.tokensBefore < cfg.threshold * budget.window)
+			return { cancel: true };
 		if (event.reason !== "manual" && sincePrompt >= cfg.maxPerPrompt) {
 			if (ctx.hasUI)
 				ctx.ui.notify(
@@ -151,7 +145,7 @@ export function registerHandoff(
 		const firstKeptEntryId = lastAssistant?.id ?? prep.firstKeptEntryId;
 
 		const previous = prep.previousSummary;
-		const noteTokens = Math.floor(window * cfg.noteFraction);
+		const noteTokens = budget.tokens(cfg.noteFraction);
 		const task =
 			latestRequest(messages) ??
 			(previous && isHandoff(previous) ? noteTask(previous) : undefined) ??
@@ -161,14 +155,13 @@ export function registerHandoff(
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
 		const parts = {
-			task: task ? clip(task, charsFor(noteTokens * 0.3)) : undefined,
+			task: task ? clip(task, charsForTokens(noteTokens * 0.3)) : undefined,
 			plan,
 			files,
 			tools,
 			pending,
 		};
-		const count = counterFor(ctx);
-		const tokensOf = async (text: string) => (await count(text)) ?? Math.ceil(text.length / 4);
+		const tokensOf = budget.countOrEstimate;
 
 		// The model's sections get what the harness parts leave.
 		const harnessTokens = await tokensOf(buildNote({ ...parts, body: "" }));
@@ -179,7 +172,7 @@ export function registerHandoff(
 		let transcript = serializeConversation(convertToLlm(withoutPending(messages) as never));
 		if (previous) transcript = `[Earlier handoff note]:\n${previous}\n\n${transcript}`;
 		// Leave room in the window for the note and the instructions.
-		const inputTokens = Math.floor(window * 0.6);
+		const inputTokens = budget.tokens(0.6);
 		const tTokens = await tokensOf(transcript);
 		if (tTokens > inputTokens)
 			transcript = clipTranscript(transcript, Math.floor((transcript.length * inputTokens) / tTokens) - 200);
@@ -266,7 +259,7 @@ export function registerHandoff(
 		let end = at + 2;
 		while (msgs[end]?.role === "toolResult") end++;
 		const texts = msgs.slice(at + 2, end).map(textOf);
-		const limit = charsFor(windowFor(settings, ctx.model) * cfg.keptFraction);
+		const limit = tokenBudget(settings, ctx).chars(cfg.keptFraction);
 		const shares = fairShares(
 			texts.map((t) => t.length),
 			limit,

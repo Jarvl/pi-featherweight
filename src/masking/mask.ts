@@ -6,6 +6,8 @@
  * assistant message; a tool result belongs to the assistant message that called it.
  */
 
+import { tokensForChars } from "../budget/index.ts";
+
 export interface MaskOptions {
 	keepTurns: number;
 	batchTurns: number;
@@ -134,9 +136,10 @@ export function isPlaceholder(text: string): boolean {
 
 /**
  * Tokens that masking turns `from` to `to` (exclusive) would remove: their maskable tool output
- * and, with `stripThinking`, their thinking. Estimated at 4 characters per token.
+ * and, with `stripThinking`, their thinking, estimated from characters.
  */
 export function savingsByTurn(messages: readonly MessageLike[], opts: MaskOptions): number[] {
+	// Characters are summed per Turn and rounded once, so a Turn's estimate is off by under a token.
 	const out: number[] = [];
 	let turn = -1;
 	for (const m of messages) {
@@ -145,16 +148,16 @@ export function savingsByTurn(messages: readonly MessageLike[], opts: MaskOption
 			out[turn] = 0;
 			if (opts.stripThinking && Array.isArray(m.content))
 				for (const p of m.content as { type?: string; thinking?: unknown }[])
-					if (p?.type === "thinking" && typeof p.thinking === "string") out[turn] += p.thinking.length / 4;
+					if (p?.type === "thinking" && typeof p.thinking === "string") out[turn] += p.thinking.length;
 			continue;
 		}
 		if (m.role !== "toolResult" || turn < 0) continue;
 		if (opts.keepTools.has(m.toolName ?? "tool")) continue;
 		const { text, images } = resultText(m.content);
 		if (isPlaceholder(text) || (text.length < opts.minChars && images === 0)) continue;
-		out[turn] += Math.max(0, text.length - 120) / 4;
+		out[turn] += Math.max(0, text.length - 120);
 	}
-	return out;
+	return out.map(tokensForChars);
 }
 
 /**
