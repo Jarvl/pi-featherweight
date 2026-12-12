@@ -3,12 +3,13 @@
  * instruction files at most `contextFilesFraction` together.
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { charsForTokens, type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
+import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import {
 	type CappedText,
@@ -23,8 +24,6 @@ import {
 } from "./cap.ts";
 import { buildFileMap } from "./filemap.ts";
 import { UnreadTracker } from "./unread.ts";
-
-const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
 
 /** Tools whose output ends with what matters most. */
 const TAIL_TOOLS = new Set(["bash", "powershell"]);
@@ -56,6 +55,8 @@ export interface CapsOptions {
 	counter?: MakeCounter;
 	/** Shared with the tail anchor, which lists what is still unread. */
 	unread?: UnreadTracker;
+	/** Where Saved outputs go. Left out, the feature registers its own store. */
+	outputs?: OutputStore;
 }
 
 export function registerCaps(
@@ -66,11 +67,10 @@ export function registerCaps(
 ): void {
 	const cfg = settings.caps;
 	if (!cfg.enabled) return;
-	let session = "unknown";
+	const outputs = opts.outputs ?? registerOutputs(pi, settings);
 	const unread = opts.unread ?? new UnreadTracker();
 
-	pi.on("session_start", (_event, ctx) => {
-		session = ctx.sessionManager.getSessionId();
+	pi.on("session_start", () => {
 		unread.clear();
 	});
 
@@ -145,7 +145,7 @@ export function registerCaps(
 			const warning = partialWarning(readPath, start, end, to, fileLines);
 			text = `${warning}\n${capped.text}\n${readNote(capped, readPath, start)}`;
 		} else {
-			const savedPath = saveFull(event.toolCallId, full);
+			const savedPath = outputs.save({ kind: "original", toolCallId: event.toolCallId }, full);
 			text = withNote(capped, tail ? tailNote(capped, savedPath) : outputNote(capped, savedPath), tail);
 		}
 		report(capped.text.length, fit?.toTokens);
@@ -177,20 +177,6 @@ export function registerCaps(
 			const p = path.startsWith("~") ? join(homedir(), path.slice(1)) : resolve(cwd, path);
 			if (statSync(p).size > MAX_MAP_BYTES) return undefined;
 			return readFileSync(p, "utf8").replace(/\r\n/g, "\n");
-		} catch {
-			return undefined;
-		}
-	}
-
-	function saveFull(toolCallId: string, full: string): string | undefined {
-		try {
-			const dir = join(settings.masking.outputsDir, safeName(session));
-			const savedPath = join(dir, `${safeName(toolCallId)}.full.txt`);
-			if (!existsSync(savedPath)) {
-				mkdirSync(dir, { recursive: true });
-				writeFileSync(savedPath, full, "utf8");
-			}
-			return savedPath;
 		} catch {
 			return undefined;
 		}

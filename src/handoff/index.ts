@@ -4,8 +4,6 @@
  * are moved out of context when they are large. pi keeps the full history in the session file.
  */
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
 	convertToLlm,
 	type ExtensionAPI,
@@ -15,6 +13,7 @@ import {
 import { clip } from "../anchor/anchor.ts";
 import { charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
+import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import {
 	buildNote,
@@ -51,6 +50,8 @@ export interface HandoffOptions {
 	write?: (req: WriteRequest, ctx: ExtensionContext) => Promise<WriteResult>;
 	/** Builds the token counter for a model; tests replace it. */
 	counter?: MakeCounter;
+	/** Where Saved outputs go. Left out, the feature registers its own store. */
+	outputs?: OutputStore;
 }
 
 type Msg = { role: string; content?: unknown; summary?: unknown; toolCallId?: string; toolName?: string };
@@ -83,8 +84,6 @@ async function writeWithModel(req: WriteRequest, ctx: ExtensionContext): Promise
 	return { text, usage: msg.usage };
 }
 
-const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
-
 export function registerHandoff(
 	pi: ExtensionAPI,
 	settings: Settings,
@@ -95,11 +94,10 @@ export function registerHandoff(
 	if (!cfg.enabled) return;
 	const write = opts.write ?? writeWithModel;
 	const allowed = new Set(settings.tools.allow);
-	let session = "unknown";
+	const outputs = opts.outputs ?? registerOutputs(pi, settings);
 	let sincePrompt = 0;
 
-	pi.on("session_start", (_event, ctx) => {
-		session = ctx.sessionManager.getSessionId();
+	pi.on("session_start", () => {
 		sincePrompt = 0;
 	});
 	// A new user prompt resets the loop guard.
@@ -273,20 +271,7 @@ export function registerHandoff(
 			if (text.length <= share) continue;
 			const i = at + 2 + k;
 			const m = msgs[i] as Msg;
-			let saved: string | undefined;
-			try {
-				const dir = join(
-					settings.masking.outputsDir,
-					safeName(ctx.sessionManager?.getSessionId() ?? session),
-				);
-				saved = join(dir, `${safeName(m.toolCallId ?? `kept-${i}`)}.full.txt`);
-				if (!existsSync(saved)) {
-					mkdirSync(dir, { recursive: true });
-					writeFileSync(saved, text, "utf8");
-				}
-			} catch {
-				saved = undefined;
-			}
+			const saved = outputs.save({ kind: "original", toolCallId: m.toolCallId ?? `kept-${i}` }, text);
 			const total = text.split("\n").length;
 			// Leave room for the line that says where the rest is.
 			const room = Math.max(0, share - 260);

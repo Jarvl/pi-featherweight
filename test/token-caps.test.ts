@@ -71,7 +71,7 @@ describe("caps hook with real counts", () => {
 		const caps: FeatherweightEvents["cap"][] = [];
 		bus.on("cap", (e) => caps.push(e));
 		const counter = vi.fn(count);
-		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } }), bus, {
+		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: dir } }), bus, {
 			counter: () => counter,
 		});
 		const [handler] = pi.handlers.get("tool_result") ?? [];
@@ -104,7 +104,7 @@ describe("caps hook with real counts", () => {
 		const pi = fakePi();
 		const getApiKeyAndHeaders = vi.fn(async () => ({ ok: true as const, apiKey: "sk-test" }));
 		let seen: unknown;
-		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } }), undefined, {
+		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: dir } }), undefined, {
 			counter: (_model, auth) => async (text) => {
 				seen = await auth();
 				return qwenLike(text);
@@ -121,7 +121,7 @@ describe("caps hook with real counts", () => {
 
 	it("falls back to 4 characters per token when counting fails", async () => {
 		const pi = fakePi();
-		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { masking: { outputsDir: dir } }), undefined, {
+		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { outputs: { dir: dir } }), undefined, {
 			counter: () => async () => undefined,
 		});
 		const [handler] = pi.handlers.get("tool_result") ?? [];
