@@ -7,7 +7,8 @@ import { type UnreadTracker, unreadLine } from "../caps/unread.ts";
 import { contextTokens } from "../fill.ts";
 import type { MaskState } from "../masking/state.ts";
 import type { Settings } from "../settings.ts";
-import { buildAnchor, PLAN_TOOL_NAME, parsePlan } from "./anchor.ts";
+import { PLAN_TOOL_NAME, parsePlan, planProgress, turnCount } from "../transcript.ts";
+import { buildAnchor } from "./anchor.ts";
 
 export const PLAN_DESCRIPTION =
 	"Write or update your plan for the task. Send every step each time, marking each one todo, doing or done. " +
@@ -122,9 +123,9 @@ export function registerAnchor(
 				streak++;
 				if (streak > PLAN_STREAK_LIMIT)
 					throw new Error(
-						`Not saved: plan was called ${streak} times in a row without any other work. The current plan stands. Do the step marked doing with your other tools now, and update the plan only when a step's status changes.`,
+						`Not saved: ${PLAN_TOOL_NAME} was called ${streak} times in a row without any other work. The current plan stands. Do the step marked doing with your other tools now, and update the plan only when a step's status changes.`,
 					);
-				const done = steps.filter((s) => s.status === "done").length;
+				const progress = planProgress(steps);
 				const key = JSON.stringify(steps);
 				const doing = steps.find((s) => s.status === "doing") ?? steps.find((s) => s.status === "todo");
 				const next = doing ? ` Next: ${doing.text}` : "";
@@ -133,14 +134,14 @@ export function registerAnchor(
 						content: [
 							{
 								type: "text",
-								text: `Plan unchanged (${done}/${steps.length} done). Do not call plan again until a step's status changes.${next}`,
+								text: `Plan unchanged (${progress}). Do not call ${PLAN_TOOL_NAME} again until a step's status changes.${next}`,
 							},
 						],
 						details: { steps },
 					};
 				saved = key;
 				return {
-					content: [{ type: "text", text: `Plan saved (${done}/${steps.length} done).${next}` }],
+					content: [{ type: "text", text: `Plan saved (${progress}).${next}` }],
 					details: { steps },
 				};
 			},
@@ -168,7 +169,7 @@ export function registerAnchor(
 					// The anchor sits right after the newest result, so an error there is already in view.
 					lastError: false,
 				});
-				const turns = messages.filter((m) => m.role === "assistant").length;
+				const turns = turnCount(messages);
 				if (text) placements.offer(last.toolCallId, text, turns, cfg.refreshTurns);
 			}
 		}

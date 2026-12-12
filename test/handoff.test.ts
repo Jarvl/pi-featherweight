@@ -11,10 +11,7 @@ import {
 	cleanBody,
 	clipTranscript,
 	filesTouched,
-	latestRequest,
 	mayHaveChanged,
-	notePlan,
-	noteTask,
 	pendingCalls,
 	signature,
 	toolsInUse,
@@ -22,6 +19,7 @@ import {
 } from "../src/handoff/note.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
+import { notePlan, noteTask } from "../src/transcript.ts";
 import { fakePi } from "./fake-pi.ts";
 
 type Msg = Record<string, unknown> & { role: string };
@@ -39,7 +37,7 @@ const result = (id: string, name: string, text: string, isError = false): Msg =>
 });
 
 describe("note parts", () => {
-	it("round-trips the task and plan through the note", () => {
+	it("puts the task and plan first, then the model's sections, files and tools", () => {
 		const note = buildNote({
 			task: "Fix the login bug.\n\nIt fails on Safari.",
 			plan: [
@@ -52,20 +50,12 @@ describe("note parts", () => {
 			tools: ["mcp__docs__query(query, limit?)"],
 		});
 		expect(note.startsWith("<handoff>\n")).toBe(true);
-		expect(noteTask(note)).toBe("Fix the login bug.\n\nIt fails on Safari.");
-		expect(notePlan(note)).toEqual([
-			{ text: "find it", status: "done" },
-			{ text: "fix it", status: "doing" },
-			{ text: "test it", status: "todo" },
-		]);
+		expect(note).toContain(
+			"<task>\nFix the login bug.\n\nIt fails on Safari.\n</task>\n\n" +
+				"Plan (1/3 done):\n<plan>\n[x] find it\n[>] fix it\n[ ] test it\n</plan>\n\nStatus and next step:\nfixing",
+		);
 		expect(note).toContain("Files changed: b.ts\nFiles read: a.ts");
 		expect(note).toContain("Tools in use (call them directly):\nmcp__docs__query(query, limit?)");
-	});
-
-	it("finds the latest request, skipping anchors", () => {
-		expect(
-			latestRequest([user("first"), user("second"), user("<task_anchor>\nTask: x\n</task_anchor>")]),
-		).toBe("second");
 	});
 
 	it("lists files read and changed by successful calls, newest first", () => {

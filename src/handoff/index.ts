@@ -17,19 +17,22 @@ import { charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.t
 import type { EventBus } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import {
+	currentPlan,
+	currentTask,
+	isHandoffNote,
+	type Message,
+	noteTaskSection,
+	summaryOf,
+	textOf,
+} from "../transcript.ts";
+import {
 	buildNote,
 	cleanBody,
 	clipTranscript,
 	filesTouched,
-	isHandoff,
-	latestPlanIn,
-	latestRequest,
 	mayHaveChanged,
 	NOTE_SYSTEM_PROMPT,
-	notePlan,
-	noteTask,
 	pendingCalls,
-	summaryText,
 	toolsInUse,
 	withoutPending,
 } from "./note.ts";
@@ -53,8 +56,7 @@ export interface HandoffOptions {
 	counter?: MakeCounter;
 }
 
-type Msg = { role: string; content?: unknown; summary?: unknown; toolCallId?: string; toolName?: string };
-type Entry = { id: string; type: string; message?: Msg };
+type Entry = { id: string; type: string; message?: Message };
 
 const FALLBACK_BODY =
 	"Status and next step:\n(The note writer failed, so only the parts the harness records are here. Check the files and plan above, then continue.)";
@@ -128,9 +130,9 @@ export function registerHandoff(
 		const keptStart = entries.findIndex((e) => e.id === prep.firstKeptEntryId);
 		const keptByPi = keptStart >= 0 ? entries.slice(keptStart) : [];
 		const messages = [
-			...(prep.messagesToSummarize as unknown as Msg[]),
-			...(prep.turnPrefixMessages as unknown as Msg[]),
-			...keptByPi.filter((e) => e.type === "message" && e.message).map((e) => e.message as Msg),
+			...(prep.messagesToSummarize as unknown as Message[]),
+			...(prep.turnPrefixMessages as unknown as Message[]),
+			...keptByPi.filter((e) => e.type === "message" && e.message).map((e) => e.message as Message),
 		];
 
 		// Keep only the last assistant reply (and its tool results); everything before it is in the note.
@@ -146,11 +148,8 @@ export function registerHandoff(
 
 		const previous = prep.previousSummary;
 		const noteTokens = budget.tokens(cfg.noteFraction);
-		const task =
-			latestRequest(messages) ??
-			(previous && isHandoff(previous) ? noteTask(previous) : undefined) ??
-			undefined;
-		const plan = latestPlanIn(messages) ?? (previous && isHandoff(previous) ? notePlan(previous) : undefined);
+		const task = currentTask(messages, previous);
+		const plan = currentPlan(messages, previous);
 		const tools = toolsInUse(messages, allowed, pi.getAllTools());
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
@@ -180,7 +179,7 @@ export function registerHandoff(
 			? `\n\nThe user asked the note to focus on: ${event.customInstructions}`
 			: "";
 		const about = [
-			parts.task ? `The user's task, for reference:\n<task>\n${parts.task}\n</task>` : "",
+			parts.task ? `The user's task, for reference:\n${noteTaskSection(parts.task)}` : "",
 			`Files the assistant changed with edit or write: ${files.changed.length ? files.changed.join(", ") : "none"}.`,
 			pending.length
 				? `The assistant's last tool calls (${pending.join(", ")}) have results it has not read yet. They stay in context after the note, so do not describe them or guess what they say.`
@@ -246,19 +245,19 @@ export function registerHandoff(
 	// They stay in context, cut to a shared budget so the first request after a handoff stays small:
 	// small results stay whole, large ones keep their start and point to the full output on disk.
 	pi.on("context", (event, ctx) => {
-		const msgs = event.messages as unknown as Msg[];
+		const msgs = event.messages as unknown as Message[];
 		let at = -1;
 		for (let i = msgs.length - 1; i >= 0; i--) {
-			const s = summaryText(msgs[i] as Msg);
+			const s = summaryOf(msgs[i] as Message);
 			if (s !== undefined) {
-				if (isHandoff(s)) at = i;
+				if (isHandoffNote(s)) at = i;
 				break;
 			}
 		}
 		if (at < 0 || msgs[at + 1]?.role !== "assistant") return undefined;
 		let end = at + 2;
 		while (msgs[end]?.role === "toolResult") end++;
-		const texts = msgs.slice(at + 2, end).map(textOf);
+		const texts = msgs.slice(at + 2, end).map((m) => textOf(m.content));
 		const limit = tokenBudget(settings, ctx).chars(cfg.keptFraction);
 		const shares = fairShares(
 			texts.map((t) => t.length),
@@ -272,7 +271,7 @@ export function registerHandoff(
 			const share = shares[k] ?? 0;
 			if (text.length <= share) continue;
 			const i = at + 2 + k;
-			const m = msgs[i] as Msg;
+			const m = msgs[i] as Message;
 			let saved: string | undefined;
 			try {
 				const dir = join(
@@ -309,15 +308,6 @@ export function registerHandoff(
 		}
 		return { messages: out as never };
 	});
-}
-
-function textOf(m: Msg): string {
-	return Array.isArray(m.content)
-		? (m.content as { type?: string; text?: string }[])
-				.filter((p) => p.type === "text")
-				.map((p) => p.text ?? "")
-				.join("\n")
-		: String(m.content ?? "");
 }
 
 /**

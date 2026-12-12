@@ -3,6 +3,7 @@
 import { type Dirent, readdirSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { signature, type ToolInfo } from "../handoff/note.ts";
+import { PLAN_TOOL_NAME } from "../transcript.ts";
 
 /** Names small models use for pi's built-in tools. */
 const ALIASES: Record<string, string> = {
@@ -38,9 +39,9 @@ const ALIASES: Record<string, string> = {
 	list_files: "ls",
 	list_dir: "ls",
 	list_directory: "ls",
-	update_plan: "plan",
-	todo_write: "plan",
-	todowrite: "plan",
+	update_plan: PLAN_TOOL_NAME,
+	todo_write: PLAN_TOOL_NAME,
+	todowrite: PLAN_TOOL_NAME,
 };
 
 function distance(a: string, b: string): number {

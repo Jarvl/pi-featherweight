@@ -13,9 +13,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EventBus } from "../events.ts";
 import { contextTokens } from "../fill.ts";
-import { countAssistantTurns, maskBoundary } from "../masking/mask.ts";
+import { maskBoundary } from "../masking/mask.ts";
 import { keepTurnsFor, MaskState } from "../masking/state.ts";
 import type { Settings } from "../settings.ts";
+import { turnCount } from "../transcript.ts";
 import {
 	CATALOG_TOOL_NAME,
 	desiredActive,
@@ -147,7 +148,7 @@ export function registerTools(
 
 	// Idle unloading. Turns are counted from the request context, the same way masking counts them.
 	pi.on("context", (event) => {
-		const count = countAssistantTurns(event.messages);
+		const count = turnCount(event.messages);
 		// A shorter context means a compaction: restart idle counts from here.
 		if (count < turns) for (const name of lastUsed.keys()) lastUsed.set(name, count);
 		turns = count;
