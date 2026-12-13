@@ -60,6 +60,10 @@ _Avoid_: Boundary on its own, cutoff.
 One move of the **Masking boundary**, which masks several **Turns** at once so the start of the **Request** changes rarely.
 _Avoid_: Batch on its own, sweep, pass.
 
+**Request rewrite**:
+Building a **Request** from the **Transcript**: **Masking**, then cutting the unread results kept after a **Handoff**, then placing the **Anchor**.
+_Avoid_: Context hook, pipeline.
+
 **Placeholder**:
 The one-line stand-in left in a **Request** where **Masking** removed a tool result, pointing to its **Saved output**.
 _Avoid_: Stub, mask, marker.

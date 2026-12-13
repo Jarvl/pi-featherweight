@@ -17,6 +17,7 @@ import {
 	toolsInUse,
 	withoutPending,
 } from "../src/handoff/note.ts";
+import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
 import { notePlan, noteTask } from "../src/transcript.ts";
@@ -172,8 +173,14 @@ describe("handoff hook", () => {
 		const bus = new EventBus();
 		const events: FeatherweightEvents["handoff"][] = [];
 		bus.on("handoff", (e) => events.push(e));
-		const settings = mergeSettings(DEFAULT_SETTINGS, { outputs: { dir } });
+		// Only the cut rewrites these Requests: the Anchor and Masking are off.
+		const settings = mergeSettings(DEFAULT_SETTINGS, {
+			outputs: { dir },
+			anchor: { enabled: false },
+			masking: { enabled: false },
+		});
 		registerHandoff(pi.api, settings, bus, { write, counter: () => async () => undefined });
+		registerRequestRewrite(pi.api, settings, bus);
 		const abort = vi.fn();
 		const ctx = {
 			model: { id: "m", contextWindow: 10000 },
@@ -336,9 +343,8 @@ describe("handoff hook", () => {
 			result("r1", "read", "export const x = 1;"),
 			result("b1", "bash", big),
 		];
-		const [h] = pi.handlers.get("context") ?? [];
-		const r = (await h?.({ messages }, ctx)) as { messages: Msg[] };
-		const textAt = (i: number) => (r.messages[i]?.content as { text: string }[] | undefined)?.[0]?.text ?? "";
+		const sent = (await pi.request(messages, ctx)) as Msg[];
+		const textAt = (i: number) => (sent[i]?.content as { text: string }[] | undefined)?.[0]?.text ?? "";
 		// The small result stays whole; the large one keeps its start, within the budget.
 		expect(textAt(2)).toBe("export const x = 1;");
 		const text = textAt(3);
@@ -350,22 +356,15 @@ describe("handoff hook", () => {
 		expect(readFileSync(saved, "utf8")).toBe(big);
 
 		// Results within the budget, and summaries that are not handoffs, are left alone.
-		expect(
-			await h?.({ messages: [messages[0], messages[1], result("b1", "bash", "small")] }, ctx),
-		).toBeUndefined();
-		expect(
-			await h?.(
-				{
-					messages: [
-						{ role: "compactionSummary", summary: "## Goal" },
-						messages[1],
-						messages[2],
-						messages[3],
-					],
-				},
-				ctx,
-			),
-		).toBeUndefined();
+		const small = [messages[0], messages[1], result("b1", "bash", "small")];
+		expect(await pi.request(small, ctx)).toBe(small);
+		const notHandoff = [
+			{ role: "compactionSummary", summary: "## Goal" },
+			messages[1],
+			messages[2],
+			messages[3],
+		];
+		expect(await pi.request(notHandoff, ctx)).toBe(notHandoff);
 		expect(existsSync(join(dir, "s1"))).toBe(true);
 	});
 

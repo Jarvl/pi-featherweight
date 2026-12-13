@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAnchor, clip, lastError } from "../src/anchor/anchor.ts";
-import { registerAnchor } from "../src/anchor/index.ts";
+import { registerPlanTool } from "../src/anchor/index.ts";
 import { capContextFiles, capHead, capTail, outputNote, readNote, tailNote } from "../src/caps/cap.ts";
 import { registerCaps } from "../src/caps/index.ts";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
+import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { measureSlots } from "../src/telemetry/slots.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -26,16 +27,6 @@ const result = (id: string, tool: string, text: string, isError = false): Msg =>
 	content: [{ type: "text", text }],
 	isError,
 });
-
-/** Runs every handler for `name` in order, chaining returned messages like pi does. */
-async function runContext(pi: ReturnType<typeof fakePi>, messages: Msg[], ctx: unknown = {}) {
-	let current = messages;
-	for (const h of pi.handlers.get("context") ?? []) {
-		const r = (await h({ type: "context", messages: current }, ctx)) as { messages?: Msg[] } | undefined;
-		if (r?.messages) current = r.messages;
-	}
-	return current;
-}
 
 describe("anchor helpers", () => {
 	it("reports an error only when the most recent tool result failed", () => {
@@ -102,15 +93,19 @@ describe("buildAnchor", () => {
 describe("anchor hook and plan tool", () => {
 	it("adds nothing when the request ends with the user's message", async () => {
 		const pi = fakePi();
-		registerAnchor(pi.api, mergeSettings(DEFAULT_SETTINGS, { anchor: { minFill: 0 } }));
+		registerRequestRewrite(
+			pi.api,
+			mergeSettings(DEFAULT_SETTINGS, { anchor: { minFill: 0 } }),
+			new EventBus(),
+		);
 		const msgs: Msg[] = [{ role: "user", content: "x".repeat(20000) }];
-		const out = await runContext(pi, msgs, { model: { id: "m", contextWindow: 10000 } });
+		const out = await pi.request(msgs, { model: { id: "m", contextWindow: 10000 } });
 		expect(out).toBe(msgs);
 	});
 
 	it("registers the plan tool, which saves steps and rejects an empty plan", async () => {
 		const pi = fakePi();
-		registerAnchor(pi.api, DEFAULT_SETTINGS);
+		registerPlanTool(pi.api, DEFAULT_SETTINGS);
 		const tool = pi.tools.get("plan");
 		expect(tool).toBeDefined();
 		const r = (await tool?.execute?.("id", {
@@ -127,7 +122,7 @@ describe("anchor hook and plan tool", () => {
 
 	it("nudges a repeated plan and refuses a long run of plan calls", async () => {
 		const pi = fakePi();
-		registerAnchor(pi.api, DEFAULT_SETTINGS);
+		registerPlanTool(pi.api, DEFAULT_SETTINGS);
 		const tool = pi.tools.get("plan");
 		const steps = [
 			{ text: "a", status: "doing" },
@@ -152,14 +147,27 @@ describe("anchor hook and plan tool", () => {
 	});
 
 	it("can run without the plan tool, or not at all", async () => {
+		const ctx = { model: { id: "m", contextWindow: 10000 } };
+		const msgs: Msg[] = [
+			{ role: "user", content: "task" },
+			planCall("p", [{ text: "a", status: "doing" }]),
+			result("p", "plan", "Plan saved"),
+		];
+		const anchored = (out: Msg[]) => JSON.stringify(out.at(-1)).includes("<task_anchor>");
+
 		const noTool = fakePi();
-		registerAnchor(noTool.api, mergeSettings(DEFAULT_SETTINGS, { anchor: { planTool: false } }));
+		const withoutTool = mergeSettings(DEFAULT_SETTINGS, { anchor: { planTool: false, minFill: 0 } });
+		registerPlanTool(noTool.api, withoutTool);
+		registerRequestRewrite(noTool.api, withoutTool, new EventBus());
 		expect(noTool.tools.has("plan")).toBe(false);
-		expect(noTool.handlers.get("context")).toHaveLength(1);
+		expect(anchored(await noTool.request(msgs, ctx))).toBe(true);
 
 		const off = fakePi();
-		registerAnchor(off.api, mergeSettings(DEFAULT_SETTINGS, { anchor: { enabled: false } }));
-		expect(off.handlers.get("context")).toBeUndefined();
+		const disabled = mergeSettings(DEFAULT_SETTINGS, { anchor: { enabled: false, minFill: 0 } });
+		registerPlanTool(off.api, disabled);
+		registerRequestRewrite(off.api, disabled, new EventBus());
+		expect(off.tools.has("plan")).toBe(false);
+		expect(await off.request(msgs, ctx)).toBe(msgs);
 	});
 
 	it("is counted as its own slot by telemetry", () => {

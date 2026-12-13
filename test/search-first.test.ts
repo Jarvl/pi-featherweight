@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAnchor } from "../src/anchor/anchor.ts";
-import { registerAnchor } from "../src/anchor/index.ts";
 import { buildFileMap, outline } from "../src/caps/filemap.ts";
 import { registerCaps } from "../src/caps/index.ts";
 import { UnreadTracker, unreadLine } from "../src/caps/unread.ts";
+import { EventBus } from "../src/events.ts";
+import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { fakePi } from "./fake-pi.ts";
 
@@ -120,7 +121,7 @@ describe("caps hook with file maps", () => {
 			anchor: { minFill: 0, refreshTurns: 1 },
 		});
 		registerCaps(pi.api, settings, undefined, { unread, counter: () => async () => undefined });
-		registerAnchor(pi.api, settings, unread);
+		registerRequestRewrite(pi.api, settings, new EventBus(), { unread });
 		const ctx = { cwd: join(dir, "proj"), model: { id: "m", contextWindow: 10000 } };
 		const toolResult = async (event: Record<string, unknown>) => {
 			const [h] = pi.handlers.get("tool_result") ?? [];
@@ -143,9 +144,8 @@ describe("caps hook with file maps", () => {
 						content: [{ type: "text", text: "ok" }],
 					},
 				);
-			const [h] = pi.handlers.get("context") ?? [];
-			const r = (await h?.({ messages }, ctx)) as { messages: { content: { text: string }[] }[] } | undefined;
-			const text = r?.messages.at(-1)?.content.at(-1)?.text ?? "";
+			const sent = (await pi.request(messages, ctx)) as { content: { text: string }[] }[];
+			const text = sent.at(-1)?.content.at(-1)?.text ?? "";
 			return text.startsWith("<task_anchor>") ? text : "";
 		};
 		return { toolResult, anchor };

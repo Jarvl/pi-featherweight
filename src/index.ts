@@ -7,18 +7,17 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerAnchor } from "./anchor/index.ts";
+import { registerPlanTool } from "./anchor/index.ts";
 import type { MakeCounter } from "./budget/index.ts";
 import { registerCaps } from "./caps/index.ts";
 import { UnreadTracker } from "./caps/unread.ts";
 import { EventBus } from "./events.ts";
 import { type GateOptions, registerGate } from "./gate/index.ts";
 import { type HandoffOptions, registerHandoff } from "./handoff/index.ts";
-import { registerMasking } from "./masking/index.ts";
-import { MaskState } from "./masking/state.ts";
 import { registerOutputs } from "./outputs/index.ts";
 import { type RepairOptions, registerLoopGuard, registerRepair } from "./repair/index.ts";
 import { registerLengthRecovery } from "./repair/length.ts";
+import { registerRequestRewrite } from "./request/index.ts";
 import { loadSettings, type Settings } from "./settings.ts";
 import { registerTelemetry } from "./telemetry/index.ts";
 import { registerThinking } from "./thinking.ts";
@@ -52,8 +51,8 @@ export interface FeatherweightOptions {
  * - `tool_call`: the loop guard keys the call, repair may rewrite an edit's arguments, then the
  *   Completion gate takes its baseline.
  * - `tool_result`: repair adds its notes, then caps applies the Cap to what repair returned.
- * - `context`: tools count Turns, Masking replaces old results, the Handoff cuts kept results,
- *   and the Anchor goes last so it lands after every other change.
+ * - `context`: one handler, the Request rewrite, which orders its own steps (see
+ *   `request/index.ts`).
  * - `turn_end`: idle tool unloading, length recovery, then the Completion gate.
  */
 export function createFeatherweight(pi: ExtensionAPI, options: FeatherweightOptions): void {
@@ -64,25 +63,22 @@ export function createFeatherweight(pi: ExtensionAPI, options: FeatherweightOpti
 		);
 	}
 	const bus = new EventBus();
-	// Masking, idle tool unloading and the anchor share when a masking batch happens.
-	const mask = new MaskState();
-	registerTools(pi, settings, bus, mask);
+	const unread = new UnreadTracker();
+	// Caps, the Request rewrite and the Completion gate save to one store.
+	const outputs = registerOutputs(pi, settings);
+	const rewrite = registerRequestRewrite(pi, settings, bus, { outputs, unread });
+	registerTools(pi, settings, bus, rewrite);
 	registerLoopGuard(pi, settings, bus);
 	registerRepair(pi, settings, bus, { syntax: options.syntax });
 	registerLengthRecovery(pi, settings, bus);
-	const unread = new UnreadTracker();
-	// Caps, Masking, the Handoff and the Completion gate save to one store.
-	const outputs = registerOutputs(pi, settings);
 	registerCaps(pi, settings, bus, { unread, counter, outputs });
-	registerMasking(pi, settings, bus, mask, outputs);
-	registerHandoff(pi, settings, bus, { write: options.writeNote, counter, outputs });
+	registerHandoff(pi, settings, bus, { write: options.writeNote, counter });
 	registerGate(pi, settings, bus, {
 		run: options.runCheck,
 		fingerprint: options.fingerprint,
 		outputs,
 	});
-	// The anchor must be the last context handler, so it lands after every other change.
-	registerAnchor(pi, settings, unread, mask);
+	registerPlanTool(pi, settings);
 	registerThinking(pi, settings);
 	registerTelemetry(pi, settings, bus, { counter });
 }

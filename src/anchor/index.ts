@@ -1,13 +1,15 @@
-/** Tail anchor module: the anchor itself (context hook) and the `plan` tool. */
+/**
+ * The Anchor: its placement, which is the last step of the Request rewrite (see
+ * `../request/index.ts`), and the `plan` tool.
+ */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { tokenBudget } from "../budget/index.ts";
+import { type BudgetContext, tokenBudget } from "../budget/index.ts";
 import { type UnreadTracker, unreadLine } from "../caps/unread.ts";
 import { contextTokens } from "../fill.ts";
-import type { MaskState } from "../masking/state.ts";
 import type { Settings } from "../settings.ts";
-import { PLAN_TOOL_NAME, parsePlan, planProgress, turnCount } from "../transcript.ts";
+import { type Message, PLAN_TOOL_NAME, parsePlan, planProgress } from "../transcript.ts";
 import { buildAnchor } from "./anchor.ts";
 
 export const PLAN_DESCRIPTION =
@@ -80,100 +82,110 @@ export class AnchorPlacements {
 	}
 }
 
-export function registerAnchor(
-	pi: ExtensionAPI,
-	settings: Settings,
-	unread?: UnreadTracker,
-	mask?: MaskState,
-): void {
+/** Registers the `plan` tool, which keeps the Plan the Anchor restates. */
+export function registerPlanTool(pi: ExtensionAPI, settings: Settings): void {
 	const cfg = settings.anchor;
-	if (!cfg.enabled) return;
+	if (!cfg.enabled || !cfg.planTool) return;
 
-	if (cfg.planTool) {
-		// Small models can get stuck re-sending the plan instead of working. Track the last plan
-		// saved and how many plan calls came in a row.
-		let saved = "";
-		let streak = 0;
-		pi.on("session_start", () => {
-			saved = "";
-			streak = 0;
-		});
-		pi.on("before_agent_start", () => {
-			streak = 0;
-		});
-		pi.on("tool_execution_end", (event) => {
-			if (event.toolName !== PLAN_TOOL_NAME) streak = 0;
-		});
-		pi.registerTool({
-			name: PLAN_TOOL_NAME,
-			label: PLAN_TOOL_NAME,
-			description: PLAN_DESCRIPTION,
-			promptSnippet: "Write or update the plan for the task",
-			parameters: Type.Object({
-				steps: Type.Array(
-					Type.Object({
-						text: Type.String(),
-						status: Type.Union([Type.Literal("todo"), Type.Literal("doing"), Type.Literal("done")]),
-					}),
-				),
-			}),
-			async execute(_id, params) {
-				const steps = parsePlan(params) ?? [];
-				if (steps.length === 0) throw new Error("steps must list at least one step");
-				streak++;
-				if (streak > PLAN_STREAK_LIMIT)
-					throw new Error(
-						`Not saved: ${PLAN_TOOL_NAME} was called ${streak} times in a row without any other work. The current plan stands. Do the step marked doing with your other tools now, and update the plan only when a step's status changes.`,
-					);
-				const progress = planProgress(steps);
-				const key = JSON.stringify(steps);
-				const doing = steps.find((s) => s.status === "doing") ?? steps.find((s) => s.status === "todo");
-				const next = doing ? ` Next: ${doing.text}` : "";
-				if (key === saved)
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Plan unchanged (${progress}). Do not call ${PLAN_TOOL_NAME} again until a step's status changes.${next}`,
-							},
-						],
-						details: { steps },
-					};
-				saved = key;
+	// Small models can get stuck re-sending the plan instead of working. Track the last plan
+	// saved and how many plan calls came in a row.
+	let saved = "";
+	let streak = 0;
+	pi.on("session_start", () => {
+		saved = "";
+		streak = 0;
+	});
+	pi.on("before_agent_start", () => {
+		streak = 0;
+	});
+	pi.on("tool_execution_end", (event) => {
+		if (event.toolName !== PLAN_TOOL_NAME) streak = 0;
+	});
+	pi.registerTool({
+		name: PLAN_TOOL_NAME,
+		label: PLAN_TOOL_NAME,
+		description: PLAN_DESCRIPTION,
+		promptSnippet: "Write or update the plan for the task",
+		parameters: Type.Object({
+			steps: Type.Array(
+				Type.Object({
+					text: Type.String(),
+					status: Type.Union([Type.Literal("todo"), Type.Literal("doing"), Type.Literal("done")]),
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			const steps = parsePlan(params) ?? [];
+			if (steps.length === 0) throw new Error("steps must list at least one step");
+			streak++;
+			if (streak > PLAN_STREAK_LIMIT)
+				throw new Error(
+					`Not saved: ${PLAN_TOOL_NAME} was called ${streak} times in a row without any other work. The current plan stands. Do the step marked doing with your other tools now, and update the plan only when a step's status changes.`,
+				);
+			const progress = planProgress(steps);
+			const key = JSON.stringify(steps);
+			const doing = steps.find((s) => s.status === "doing") ?? steps.find((s) => s.status === "todo");
+			const next = doing ? ` Next: ${doing.text}` : "";
+			if (key === saved)
 				return {
-					content: [{ type: "text", text: `Plan saved (${progress}).${next}` }],
+					content: [
+						{
+							type: "text",
+							text: `Plan unchanged (${progress}). Do not call ${PLAN_TOOL_NAME} again until a step's status changes.${next}`,
+						},
+					],
 					details: { steps },
 				};
-			},
-		});
-	}
+			saved = key;
+			return {
+				content: [{ type: "text", text: `Plan saved (${progress}).${next}` }],
+				details: { steps },
+			};
+		},
+	});
+}
 
+export interface Anchor {
+	/** Forgets every placement, as at the start of a session or after a Handoff. */
+	reset(): void;
+	/**
+	 * A copy of `messages` with every Anchor placed so far appended to its tool result, or
+	 * undefined when there is none. A new Anchor is placed after the newest result first, when one
+	 * is due. `boundary` is the Masking boundary: copies in Turns before it are left out.
+	 */
+	apply<M extends Message>(
+		messages: readonly M[],
+		turns: number,
+		boundary: number,
+		ctx: BudgetContext,
+	): M[] | undefined;
+}
+
+export function createAnchor(settings: Settings, unread?: UnreadTracker): Anchor {
+	const cfg = settings.anchor;
 	// The anchor is appended to the newest tool result and kept there on later requests, so the
 	// prompt stays append-only and llama.cpp reuses its cache. A fresh anchor at the very end of
 	// every request would make the server reprocess the previous reply each time.
 	const placements = new AnchorPlacements();
-	pi.on("session_start", () => placements.clear());
-	pi.on("session_compact", () => placements.clear());
-
-	pi.on("context", (event, ctx) => {
-		const messages = event.messages as unknown as ToolResultLike[];
-		const last = messages.at(-1);
-		if (last?.role === "toolResult" && last.toolCallId) {
-			const budget = tokenBudget(settings, ctx);
-			if (contextTokens(event.messages) >= cfg.minFill * budget.window) {
-				const text = buildAnchor(event.messages, {
-					maxChars: budget.chars(cfg.maxFraction),
-					planTool: cfg.planTool,
-					unread: unread ? unreadLine(unread.list()) : undefined,
-					taskChars: cfg.taskChars,
-					// The anchor sits right after the newest result, so an error there is already in view.
-					lastError: false,
-				});
-				const turns = turnCount(messages);
-				if (text) placements.offer(last.toolCallId, text, turns, cfg.refreshTurns);
+	return {
+		reset: () => placements.clear(),
+		apply(messages, turns, boundary, ctx) {
+			const last = messages.at(-1);
+			if (last?.role === "toolResult" && last.toolCallId) {
+				const budget = tokenBudget(settings, ctx);
+				if (contextTokens(messages) >= cfg.minFill * budget.window) {
+					const text = buildAnchor(messages, {
+						maxChars: budget.chars(cfg.maxFraction),
+						planTool: cfg.planTool,
+						unread: unread ? unreadLine(unread.list()) : undefined,
+						taskChars: cfg.taskChars,
+						// The anchor sits right after the newest result, so an error there is already in view.
+						lastError: false,
+					});
+					if (text) placements.offer(last.toolCallId, text, turns, cfg.refreshTurns);
+				}
 			}
-		}
-		const out = placements.apply(messages, mask?.boundary ?? 0);
-		return out ? { messages: out as unknown as typeof event.messages } : undefined;
-	});
+			return placements.apply(messages, boundary);
+		},
+	};
 }

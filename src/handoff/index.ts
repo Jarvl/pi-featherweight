@@ -1,7 +1,8 @@
 /**
  * Handoff compaction: at the threshold (75% of the window by default) the old turns are
- * replaced by a structured handoff note, the last assistant reply is kept, and its tool results
- * are moved out of context when they are large. pi keeps the full history in the session file.
+ * replaced by a structured handoff note and the last assistant reply is kept. Its tool results
+ * are cut when they are large, as a step of the Request rewrite (`cutKeptResults`). pi keeps the
+ * full history in the session file.
  */
 
 import {
@@ -13,7 +14,7 @@ import {
 import { clip } from "../anchor/anchor.ts";
 import { charsForTokens, type MakeCounter, tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
-import { type OutputStore, registerOutputs } from "../outputs/index.ts";
+import type { OutputStore } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
 import {
 	currentPlan,
@@ -53,8 +54,6 @@ export interface HandoffOptions {
 	write?: (req: WriteRequest, ctx: ExtensionContext) => Promise<WriteResult>;
 	/** Builds the token counter for a model; tests replace it. */
 	counter?: MakeCounter;
-	/** Where Saved outputs go. Left out, the feature registers its own store. */
-	outputs?: OutputStore;
 }
 
 type Entry = { id: string; type: string; message?: Message };
@@ -96,7 +95,6 @@ export function registerHandoff(
 	if (!cfg.enabled) return;
 	const write = opts.write ?? writeWithModel;
 	const allowed = new Set(settings.tools.allow);
-	const outputs = opts.outputs ?? registerOutputs(pi, settings);
 	let sincePrompt = 0;
 
 	pi.on("session_start", () => {
@@ -238,61 +236,68 @@ export function registerHandoff(
 			},
 		};
 	});
+}
 
-	// After a handoff, the tool results kept with the last reply have not been read by the model.
-	// They stay in context, cut to a shared budget so the first request after a handoff stays small:
-	// small results stay whole, large ones keep their start and point to the full output on disk.
-	pi.on("context", (event, ctx) => {
-		const msgs = event.messages as unknown as Message[];
-		let at = -1;
-		for (let i = msgs.length - 1; i >= 0; i--) {
-			const s = summaryOf(msgs[i] as Message);
-			if (s !== undefined) {
-				if (isHandoffNote(s)) at = i;
-				break;
-			}
+/**
+ * The cut after a Handoff, a step of the Request rewrite (see `../request/index.ts`).
+ *
+ * After a Handoff, the tool results kept with the last reply have not been read by the model.
+ * They stay in the Request, cut to a shared Budget of `limit` characters so the first Request
+ * after a Handoff stays small: small results stay whole, large ones keep their start and point to
+ * their Saved output. Returns undefined when nothing is cut.
+ */
+export function cutKeptResults<M extends Message>(
+	msgs: readonly M[],
+	limit: number,
+	outputs: OutputStore,
+): M[] | undefined {
+	let at = -1;
+	for (let i = msgs.length - 1; i >= 0; i--) {
+		const s = summaryOf(msgs[i] as Message);
+		if (s !== undefined) {
+			if (isHandoffNote(s)) at = i;
+			break;
 		}
-		if (at < 0 || msgs[at + 1]?.role !== "assistant") return undefined;
-		let end = at + 2;
-		while (msgs[end]?.role === "toolResult") end++;
-		const texts = msgs.slice(at + 2, end).map((m) => textOf(m.content));
-		const limit = tokenBudget(settings, ctx).chars(cfg.keptFraction);
-		const shares = fairShares(
-			texts.map((t) => t.length),
-			limit,
-		);
-		if (shares.every((n, k) => n >= (texts[k]?.length ?? 0))) return undefined;
+	}
+	if (at < 0 || msgs[at + 1]?.role !== "assistant") return undefined;
+	let end = at + 2;
+	while (msgs[end]?.role === "toolResult") end++;
+	const texts = msgs.slice(at + 2, end).map((m) => textOf(m.content));
+	const shares = fairShares(
+		texts.map((t) => t.length),
+		limit,
+	);
+	if (shares.every((n, k) => n >= (texts[k]?.length ?? 0))) return undefined;
 
-		const out = [...msgs];
-		for (let k = 0; k < texts.length; k++) {
-			const text = texts[k] ?? "";
-			const share = shares[k] ?? 0;
-			if (text.length <= share) continue;
-			const i = at + 2 + k;
-			const m = msgs[i] as Message;
-			const saved = outputs.save({ kind: "original", toolCallId: m.toolCallId ?? `kept-${i}` }, text);
-			const total = text.split("\n").length;
-			// Leave room for the line that says where the rest is.
-			const room = Math.max(0, share - 260);
-			let head = text.slice(0, room);
-			const cut = head.lastIndexOf("\n");
-			if (cut > room / 2) head = head.slice(0, cut);
-			const shown = head ? head.split("\n").length : 0;
-			const where = saved
-				? ` The full output is saved to ${saved}; read it with an offset to see the rest.`
-				: "";
-			out[i] = {
-				...m,
-				content: [
-					{
-						type: "text",
-						text: `${head}\n[Cut at the handoff to save context: showing lines 1-${shown} of ${total}.${where}]`,
-					},
-				],
-			};
-		}
-		return { messages: out as never };
-	});
+	const out = [...msgs];
+	for (let k = 0; k < texts.length; k++) {
+		const text = texts[k] ?? "";
+		const share = shares[k] ?? 0;
+		if (text.length <= share) continue;
+		const i = at + 2 + k;
+		const m = msgs[i] as M;
+		const saved = outputs.save({ kind: "original", toolCallId: m.toolCallId ?? `kept-${i}` }, text);
+		const total = text.split("\n").length;
+		// Leave room for the line that says where the rest is.
+		const room = Math.max(0, share - 260);
+		let head = text.slice(0, room);
+		const cut = head.lastIndexOf("\n");
+		if (cut > room / 2) head = head.slice(0, cut);
+		const shown = head ? head.split("\n").length : 0;
+		const where = saved
+			? ` The full output is saved to ${saved}; read it with an offset to see the rest.`
+			: "";
+		out[i] = {
+			...m,
+			content: [
+				{
+					type: "text",
+					text: `${head}\n[Cut at the handoff to save context: showing lines 1-${shown} of ${total}.${where}]`,
+				},
+			],
+		};
+	}
+	return out;
 }
 
 /**
