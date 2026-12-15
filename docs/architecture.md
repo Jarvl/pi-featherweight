@@ -47,7 +47,7 @@ Some Budgets are enforced by cutting. Others cover text the extension cannot cut
 | One tool result | 4.8K (15%) | The Cap. The note pointing to the rest is added on top, so a capped result can run 2 to 4% over | Cut in `tool_result` |
 | Response headroom | 4K | Thinking, then the tool call | pi and llama.cpp settings; the extension sets nothing |
 
-Telemetry splits each call's prompt tokens into system prompt, tool definitions, working turns and Anchor. Splitting out the skill index, project memory and the Handoff note, so every row above has its own number, is not built. A budget alarm that warns when a measured slot passes its target is not built.
+Telemetry splits each call's prompt tokens into system prompt, skill index, project memory, tool definitions, working turns, Handoff note and Anchor, so every row above has its own number. A slot with nothing in it (no skills, no AGENTS.md, no Handoff yet) reports zero. A budget alarm that warns when a measured slot passes its target is not built.
 
 These numbers are starting points; the first build step measures real overhead so the Budgets can be set from data.
 

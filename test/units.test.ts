@@ -72,11 +72,50 @@ describe("slots", () => {
 		},
 	];
 
-	it("measures system, tool and turn characters", () => {
+	it("measures system, tool and turn characters, with the skill index counted apart", () => {
 		const chars = measureSlots(transcript);
-		expect(chars.system).toBe(500);
+		expect(chars.system).toBe(400);
+		expect(chars.skills).toBe(100);
+		expect(chars.memory).toBe(0);
+		expect(chars.handoff).toBe(0);
 		expect(chars.tools).toBe(JSON.stringify([{ name: "read" }]).length);
 		expect(chars.turns).toBe(600);
+	});
+
+	it("counts project memory and the Handoff note as their own slots", () => {
+		const note = "<handoff>\nTask: x\n</handoff>";
+		const wrapped = `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${note}\n</summary>`;
+		const chars = measureSlots([
+			{
+				role: "system",
+				content: "",
+				sections: { preamble: "p".repeat(10), project_context: "m".repeat(70) },
+			},
+			{ role: "user", content: [{ type: "text", text: wrapped }] },
+			{ role: "user", content: "hello" },
+		]);
+		expect(chars.system).toBe(10);
+		expect(chars.memory).toBe(70);
+		expect(chars.handoff).toBe(wrapped.length);
+		expect(chars.turns).toBe(5);
+		// pi's own summary is working history, not a Handoff note.
+		const plain = measureSlots([
+			{ role: "user", content: "The conversation history ... <summary>\npi's\n</summary>" },
+		]);
+		expect(plain.handoff).toBe(0);
+	});
+
+	it("splits the prompt total across all seven slots so they add up", () => {
+		const t = slotsToTokens(
+			{ system: 100, skills: 30, memory: 70, tools: 50, turns: 200, handoff: 40, anchor: 10 },
+			1000,
+			{ skills: 25, memory: 60 },
+		);
+		expect(t.skills).toBe(25);
+		expect(t.memory).toBe(60);
+		expect(t.system + t.skills + t.memory + t.tools + t.turns + t.handoff + t.anchor).toBe(1000);
+		const none = slotsToTokens({ system: 100, tools: 50, turns: 200 }, 350);
+		expect([none.skills, none.memory, none.handoff, none.anchor]).toEqual([0, 0, 0, 0]);
 	});
 
 	it("scales to the reported token total exactly", () => {
@@ -89,12 +128,15 @@ describe("slots", () => {
 		// The same system prompt with token-dense turns: the system slot must not move.
 		const a = slotsToTokens({ system: 3000, tools: 800, turns: 1000 }, 1000, { system: 500, tools: 200 });
 		const b = slotsToTokens({ system: 3000, tools: 800, turns: 1000 }, 1600, { system: 500, tools: 200 });
-		expect(a).toEqual({ system: 500, tools: 200, turns: 300, anchor: 0 });
-		expect(b).toEqual({ system: 500, tools: 200, turns: 900, anchor: 0 });
+		expect(a).toEqual({ system: 500, tools: 200, turns: 300, skills: 0, memory: 0, handoff: 0, anchor: 0 });
+		expect(b).toEqual({ system: 500, tools: 200, turns: 900, skills: 0, memory: 0, handoff: 0, anchor: 0 });
 		expect(slotsToTokens({ system: 400, tools: 40, turns: 0 }, undefined, { system: 90 })).toEqual({
 			system: 90,
 			tools: 10,
 			turns: 0,
+			skills: 0,
+			memory: 0,
+			handoff: 0,
 			anchor: 0,
 		});
 	});
@@ -104,6 +146,9 @@ describe("slots", () => {
 			system: 100,
 			tools: 10,
 			turns: 0,
+			skills: 0,
+			memory: 0,
+			handoff: 0,
 			anchor: 0,
 		});
 	});
