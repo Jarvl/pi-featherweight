@@ -262,28 +262,63 @@ describe("gate hook", () => {
 		expect(events).toEqual([]);
 	});
 
-	it("treats a check that cannot start as a setup problem for the user", async () => {
-		const { settle, prompt, edit, run, notify, events, setStatus } = setup([
-			{
-				code: 1,
-				output:
-					"\n> typecheck\n> tsc\n\n'\"node\"' is not recognized as an internal or external command,\noperable program or batch file.",
-				timedOut: false,
-			},
-		]);
+	const noNode = {
+		code: 1,
+		output:
+			"\n> typecheck\n> tsc\n\n'\"node\"' is not recognized as an internal or external command,\noperable program or batch file.",
+		timedOut: false,
+	};
+
+	it("sends a check that cannot start to the model, naming the check and the error", async () => {
+		const { settle, prompt, edit, events, notify } = setup([noNode]);
 		await prompt();
 		await edit();
-		expect(await settle()).toBeUndefined();
-		expect(notify).toHaveBeenCalledWith(
-			expect.stringContaining("could not start, so the gate is off"),
-			"warning",
-		);
-		expect(setStatus).toHaveBeenLastCalledWith("fw-gate", "checks: off, `npm run typecheck` could not start");
+		const r = await settle();
+		expect(r?.continue).toBe(true);
+		expect(r?.entries[0]?.content).toContain("[Completion check 1 of 3]");
+		expect(r?.entries[0]?.content).toContain("`npm run typecheck` could not start");
+		expect(r?.entries[0]?.content).toContain("is not recognized as an internal or external command");
 		expect(events.map((e) => e.result)).toEqual(["cannot_start"]);
-		// Off for the rest of the session.
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("does not treat a check that cannot start as a Pre-existing failure", async () => {
+		const { settle, prompt, editCall, run } = setup([
+			noNode,
+			{ code: 0, output: "ok", timedOut: false },
+			noNode,
+		]);
+		await prompt();
+		await editCall();
+		// Baseline ran typecheck (cannot start) and npm test (ok); the same failure after the edit still goes back.
+		expect(run).toHaveBeenCalledTimes(2);
+		const r = await settle();
+		expect(r?.continue).toBe(true);
+		expect(r?.entries[0]?.content).toContain("could not start");
+	});
+
+	it("counts against the limit, then warns the user and ends the Prompt; the gate stays on", async () => {
+		const { settle, prompt, edit, run, notify, events } = setup([noNode, noNode, noNode, noNode], {
+			maxRounds: 2,
+		});
+		await prompt();
+		await edit();
+		expect((await settle())?.entries[0]?.content).toContain("[Completion check 1 of 2]");
+		await edit();
+		expect((await settle())?.entries[0]?.content).toContain("[Completion check 2 of 2]");
 		await edit();
 		expect(await settle()).toBeUndefined();
-		expect(run).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenLastCalledWith(
+			expect.stringContaining("could not start after 2 rounds"),
+			"warning",
+		);
+		expect(events.map((e) => e.result)).toEqual(["cannot_start", "cannot_start", "gave_up"]);
+		// A later Prompt in the same session still runs the gate.
+		await prompt();
+		await edit();
+		expect(run).toHaveBeenCalledTimes(3);
+		expect((await settle())?.entries[0]?.content).toContain("[Completion check 1 of 2]");
+		expect(run).toHaveBeenCalledTimes(4);
 	});
 
 	it("skips aborted runs", async () => {

@@ -173,7 +173,7 @@ The Prompt ends when the checks pass. It also ends without a pass in these cases
 - When the user has queued messages; those come first.
 - When the user presses Escape, which also stops a running check.
 
-A check that cannot start (the command is not found) is sent to the model as its own kind of Send-back, counted against the limit and never treated as a Pre-existing failure, so the model can set the check up. **Not built:** today the gate warns the user and switches itself off for the session.
+A check that cannot start (the command is not found) is sent to the model as its own kind of Send-back, counted against the limit and never treated as a Pre-existing failure, so the model can set the check up.
 
 The gate also reminds the model once per Prompt about unfinished Plan steps, when the Plan was written during that Prompt.
 
@@ -348,8 +348,8 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
-2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
+1. Fixes to what exists: the Handoff note (clipping the Plan and file lists, earlier requests), the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+2. Telemetry: the finer slot split, malformed tool calls by kind
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner
 5. The system prompt rewritten into at most 12 small-model rules
