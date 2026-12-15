@@ -119,7 +119,7 @@ Each result is capped on its own. There is no combined limit across results; see
 
 If counting fails, the Cap falls back to an estimate. Today that is 4 characters per token, which digit-heavy output can exceed several times over. The design is 1 character per token, which can never overshoot. **Not built.**
 
-A whole-file read over the Cap is replaced today by a file map: an outline plus the first lines, steering the model to grep. That rewrites a Built-in tool's result into something else. **To be removed.**
+A whole-file read over the Cap is capped like any other read: it keeps its head and points back to the file at the next offset. ADR 0004 explains why there is no file map.
 
 ### Handoff
 
@@ -343,7 +343,6 @@ Built:
 To be removed:
 
 - The changes to Built-in tools listed under "Built-in tools are left alone"
-- The file map
 - The "every N turns" Masking trigger
 - Cut-off reply recovery, once the thinking budget is on
 

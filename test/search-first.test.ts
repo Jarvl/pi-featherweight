@@ -4,12 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAnchor } from "../src/anchor/anchor.ts";
-import { buildFileMap, outline } from "../src/caps/filemap.ts";
 import { registerCaps } from "../src/caps/index.ts";
 import { UnreadTracker, unreadLine } from "../src/caps/unread.ts";
 import { EventBus } from "../src/events.ts";
 import { registerRequestRewrite } from "../src/request/index.ts";
-import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
+import { DEFAULT_SETTINGS, loadSettings, mergeSettings } from "../src/settings.ts";
 import { fakePi } from "./fake-pi.ts";
 
 const notes = (n: number) => {
@@ -20,32 +19,6 @@ const notes = (n: number) => {
 	}
 	return lines.join("\n");
 };
-
-describe("file map", () => {
-	it("outlines markdown headings and skips code fences", () => {
-		const lines = ["# Title", "text", "```", "# not a heading", "```", "## Part"];
-		expect(outline("a.md", lines)).toEqual(["1: # Title", "6: ## Part"]);
-	});
-
-	it("outlines top-level code definitions", () => {
-		const lines = ["import x", "export function a() {", "  const inner = 1;", "}", "class B {}", "def c():"];
-		expect(outline("a.ts", lines)).toEqual(["2: export function a() {", "5: class B {}", "6: def c():"]);
-	});
-
-	it("gives size, outline, head and a grep hint within its budget", () => {
-		const text = notes(1000);
-		const map = buildFileMap({ path: "NOTES.md", text, tokens: 15000, capTokens: 4915, maxChars: 4000 });
-		expect(map.text.length).toBeLessThanOrEqual(4000);
-		expect(map.text).toMatch(
-			/^\[File too big to read whole: NOTES\.md has 1,011 lines \(about 15,000 tokens\)/,
-		);
-		expect(map.text).toContain("use grep on this file first");
-		expect(map.text).toContain("2: ## Section 0");
-		expect(map.text).toContain(`Lines 1-${map.shownTo}:\n# Project notes`);
-		expect(map.totalLines).toBe(1011);
-		expect(map.shownTo).toBeGreaterThan(5);
-	});
-});
 
 describe("unread tracker", () => {
 	it("tracks, advances and clears ranges", () => {
@@ -102,7 +75,7 @@ describe("unread tracker", () => {
 	});
 });
 
-describe("caps hook with file maps", () => {
+describe("caps hook with capped reads", () => {
 	let dir: string;
 	beforeEach(async () => {
 		dir = await mkdtemp(join(tmpdir(), "fw-map-"));
@@ -152,7 +125,7 @@ describe("caps hook with file maps", () => {
 	};
 	const fileText = () => `${notes(1000)}\nThe release codename is BLUEHERON.\n`;
 
-	it("turns a whole-file read over the cap into a map and reminds in the anchor", async () => {
+	it("keeps the head of a whole-file read over the cap, points to the next offset and reminds in the anchor", async () => {
 		const { toolResult, anchor } = setup();
 		const r = await toolResult({
 			toolName: "read",
@@ -160,10 +133,12 @@ describe("caps hook with file maps", () => {
 			content: [{ type: "text", text: fileText() }],
 		});
 		const text = r?.content[0]?.text ?? "";
-		expect(text).toMatch(/^\[File too big to read whole: NOTES\.md has 1,013 lines/);
+		expect(text).toMatch(/^\[Partial read: showing lines 1-\d+ of NOTES\.md \(the file has 1,013 lines\)/);
+		expect(text).toContain("# Project notes");
+		expect(text).toMatch(/offset \d+/);
 		expect(text).not.toContain("BLUEHERON");
-		// 15% of 10,000 tokens, half of it for the map, at 4 characters per token.
-		expect(text.length).toBeLessThanOrEqual(3100);
+		// 15% of 10,000 tokens at 4 characters per token, plus the warning and note.
+		expect(text.length).toBeLessThanOrEqual(6500);
 		expect(await anchor()).toMatch(/Unread: NOTES\.md lines \d+-1,013\./);
 
 		// A grep of the file clears the reminder.
@@ -212,22 +187,12 @@ describe("caps hook with file maps", () => {
 		expect(await anchor()).not.toContain("Unread");
 	});
 
-	it("can be switched off", async () => {
-		const pi = fakePi();
-		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { caps: { fileMap: false } }), undefined, {
-			counter: () => async () => undefined,
-		});
-		const [h] = pi.handlers.get("tool_result") ?? [];
-		const r = (await h?.(
-			{
-				isError: false,
-				toolCallId: "t",
-				toolName: "read",
-				input: { path: "NOTES.md" },
-				content: [{ type: "text", text: fileText() }],
-			},
-			{ cwd: join(dir, "proj"), model: { id: "m", contextWindow: 10000 } },
-		)) as { content: { text: string }[] };
-		expect(r.content[0]?.text).toMatch(/^\[Partial read/);
+	it("loads an old settings file that still sets fileMap", () => {
+		const file = join(dir, "settings.json");
+		writeFileSync(file, JSON.stringify({ caps: { fileMap: true, toolOutputFraction: 0.2 } }));
+		const { settings, error } = loadSettings(file);
+		expect(error).toBeUndefined();
+		expect(settings.caps.toolOutputFraction).toBe(0.2);
+		expect("fileMap" in settings.caps).toBe(false);
 	});
 });

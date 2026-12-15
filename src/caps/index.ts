@@ -22,7 +22,6 @@ import {
 	readNote,
 	tailNote,
 } from "./cap.ts";
-import { buildFileMap } from "./filemap.ts";
 import { UnreadTracker } from "./unread.ts";
 
 /** Tools whose output ends with what matters most. */
@@ -31,8 +30,8 @@ const TAIL_TOOLS = new Set(["bash", "powershell"]);
 /** Shell commands that search or slice files. */
 const SEARCH_COMMAND = /\b(grep|rg|findstr|select-string|sls|sed|awk|head|tail|get-content)\b/i;
 
-/** Files bigger than this are not read from disk for a map; the capped output is used instead. */
-const MAX_MAP_BYTES = 20 * 1024 * 1024;
+/** Files bigger than this are not read from disk to count lines; the capped output is used instead. */
+const MAX_READ_BYTES = 20 * 1024 * 1024;
 
 const positiveInt = (v: unknown) => {
 	const n = Number(v);
@@ -104,8 +103,6 @@ export function registerCaps(
 			return undefined;
 		}
 		const images = event.content.filter((p) => p.type !== "text");
-		// With a real count, sizes follow this text's own characters per token; otherwise the estimate.
-		const charsPerToken = fit ? full.length / Math.max(1, fit.fromTokens) : undefined;
 		const report = (toChars: number, toTokens?: number) =>
 			bus?.emit("cap", {
 				tool: event.toolName,
@@ -114,22 +111,7 @@ export function registerCaps(
 				counted: fit ? true : undefined,
 			});
 
-		// A whole-file read that is too big becomes a map of the file, steering the model to grep.
 		const fileText = isRead ? readFile(readPath, cwd) : undefined;
-		if (isRead && offset === undefined && limit === undefined && fileText !== undefined && cfg.fileMap) {
-			const map = buildFileMap({
-				path: readPath,
-				text: fileText,
-				tokens: charsPerToken ? Math.round(fileText.length / charsPerToken) : tokensForChars(fileText.length),
-				capTokens: maxTokens,
-				maxChars: charsPerToken
-					? Math.floor(maxTokens * charsPerToken * 0.5)
-					: charsForTokens(maxTokens * 0.5),
-			});
-			unread.markUnread(readPath, cwd, map.shownTo + 1, map.totalLines);
-			report(map.text.length);
-			return { content: [{ type: "text" as const, text: map.text }, ...images] };
-		}
 
 		let text: string;
 		if (isRead) {
@@ -183,7 +165,7 @@ export function registerCaps(
 	function readFile(path: string, cwd: string): string | undefined {
 		try {
 			const p = path.startsWith("~") ? join(homedir(), path.slice(1)) : resolve(cwd, path);
-			if (statSync(p).size > MAX_MAP_BYTES) return undefined;
+			if (statSync(p).size > MAX_READ_BYTES) return undefined;
 			return readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 		} catch {
 			return undefined;
