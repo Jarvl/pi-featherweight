@@ -1,11 +1,19 @@
 /** Notes on pi's own errors where no tool ran: the tools that are on for an unknown name (or that a named tool is off), and the right shape for bad arguments. */
 
 import { signature, type ToolInfo } from "../handoff/note.ts";
+import { searchable } from "../tools/catalog.ts";
 
-/** The note for a name that matches no tool. It never points at a tool the model did not name. */
-export function unknownToolHint(name: string, tools: readonly ToolInfo[], active: readonly string[]): string {
-	const off = tools.find((t) => t.name === name);
-	if (off && !active.includes(name))
+/**
+ * The note for a name that matches no tool. It never points at a tool the model did not name, and
+ * sends the model to tool_search only for a tool that search can load.
+ */
+export function unknownToolHint(
+	name: string,
+	tools: readonly (ToolInfo & { exposure?: string })[],
+	active: readonly string[],
+): string {
+	const off = searchable(tools as Parameters<typeof searchable>[0], active).find((t) => t.name === name);
+	if (off)
 		return `There is no tool called ${name}. It exists but is off: find it with tool_search and load it, then call ${signature(off)}.`;
 	return `There is no tool called ${name}. Use one of: ${active.join(", ")}.`;
 }

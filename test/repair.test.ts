@@ -34,6 +34,7 @@ describe("tool hints", () => {
 		},
 		{
 			name: "mcp__docs__query",
+			exposure: "direct",
 			parameters: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
 		},
 	];
@@ -51,6 +52,13 @@ describe("tool hints", () => {
 		);
 		expect(unknownToolHint("mcp__docs__querry", tools, ["read", "bash"])).not.toContain("tool_search");
 		expect(unknownToolHint("MCP__docs__query", tools, ["read", "bash"])).not.toContain("tool_search");
+	});
+
+	it("does not send the model to tool_search for a tool it cannot load", () => {
+		const hidden = [...tools, { name: "internal__thing", exposure: "hidden", parameters: {} }];
+		expect(unknownToolHint("internal__thing", hidden as never, ["read", "bash"])).toBe(
+			"There is no tool called internal__thing. Use one of: read, bash.",
+		);
 	});
 
 	it("gives an example call from the schema", () => {
