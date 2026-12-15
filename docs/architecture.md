@@ -308,7 +308,7 @@ Every module ships with a switch and gets judged against a baseline. The Telemet
 | Prompt processing time and cached tokens | llama.cpp response timings | Confirms the prefix is being reused |
 | Generation tokens per second | llama.cpp response timings | Speed you actually feel |
 | Handoffs per task | `session_compact` | Too many means Budgets are too loose or the window is too small |
-| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments. Not built | Main failure mode of small models |
+| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments | Main failure mode of small models |
 | Task pass or fail | Benchmarks | The only metric that says it got better |
 
 Two benchmarks compare stock pi with featherweight:
@@ -350,7 +350,7 @@ To be removed:
 Not built, in rough order:
 
 1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
-2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
+2. Telemetry: the finer slot split, benchmark results recording their settings
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner
 5. The system prompt rewritten into at most 12 small-model rules
