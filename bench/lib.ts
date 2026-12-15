@@ -3,6 +3,8 @@
  * changed files, run order, and the summary table. `run.ts` does the process and file work.
  */
 
+import { loadSettings, type Settings } from "../src/settings.ts";
+
 /** One line of `pi --mode json` output, with the time the runner received it. */
 export interface TimedEvent {
 	t: number;
@@ -202,6 +204,18 @@ export function plan(
 	return out;
 }
 
+/** The featherweight settings a run used, or that featherweight was not loaded (the stock arm). */
+export type RunSettings = { loaded: false } | { loaded: true; settings: Settings };
+
+/**
+ * What a run records about its settings. The featherweight arm reads `file` as the extension
+ * does (defaults, then the file's changes; a missing or unreadable file means the defaults).
+ */
+export function runSettings(setup: string, file?: string): RunSettings {
+	if (setup !== "featherweight") return { loaded: false };
+	return { loaded: true, settings: loadSettings(file).settings };
+}
+
 /** One line of the results file. */
 export interface RunResult extends PlannedRun, RunTotals {
 	pass: boolean;
@@ -218,6 +232,8 @@ export interface RunResult extends PlannedRun, RunTotals {
 	/** Seconds of this run during which a run in the other lane (local or remote) was also going. */
 	overlapSec?: number;
 	answer: string;
+	/** The featherweight settings this run used. Absent in results written before this was recorded. */
+	settings?: RunSettings;
 	at: string;
 }
 

@@ -40,6 +40,7 @@ import {
 	type RunResult,
 	runKey,
 	summarize,
+	runSettings,
 	totals,
 	windowFromModelList,
 } from "./lib.ts";
@@ -406,6 +407,7 @@ async function runOne(r: PlannedRun, lane: string): Promise<void> {
 		window: windows.get(r.model),
 		remote: model.remote || undefined,
 		answer: metrics.answer.slice(0, 300),
+		settings: runSettings(r.setup),
 		overlapSec: overlapSec > 0 ? overlapSec : undefined,
 		at: new Date().toISOString(),
 	};

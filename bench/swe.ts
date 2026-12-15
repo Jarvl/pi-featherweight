@@ -39,6 +39,7 @@ import {
 	parseStream,
 	plan,
 	runKey,
+	runSettings,
 	totals,
 	windowFromModelList,
 } from "./lib.ts";
@@ -763,6 +764,7 @@ async function runAll() {
 				remoteLanes: model.remote && !serial && remoteLanes > 1 ? remoteLanes : undefined,
 				overlapSec: overlapSec > 0 ? overlapSec : undefined,
 				answer: metrics.answer.slice(0, 300),
+				settings: runSettings(r.setup, join(BUNDLE, "home", ".pi", "featherweight", "settings.json")),
 				at: new Date().toISOString(),
 				patchFiles: stats.files,
 				patchAdded: stats.added,

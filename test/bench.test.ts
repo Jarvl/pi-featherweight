@@ -1,4 +1,8 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_SETTINGS } from "../src/settings.ts";
 import {
 	changedFiles,
 	globToRegExp,
@@ -7,6 +11,7 @@ import {
 	parseStream,
 	parseTokenCount,
 	plan,
+	runSettings,
 	type RunResult,
 	summarize,
 	type TimedEvent,
@@ -181,5 +186,38 @@ describe("benchmark report", () => {
 		expect(windowFromModelList(listing, "studio", "qwen4-uncensored")).toBeUndefined();
 		expect(parseTokenCount("1M")).toBe(1_000_000);
 		expect(parseTokenCount("8192")).toBe(8192);
+	});
+});
+
+describe("settings a run records", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fw-bench-settings-"));
+
+	it("holds the effective settings: the defaults with the file's changes on top", () => {
+		const file = join(dir, "settings.json");
+		writeFileSync(file, JSON.stringify({ masking: { keepTurns: 7 } }));
+		const recorded = runSettings("featherweight", file);
+		expect(recorded).toEqual({
+			loaded: true,
+			settings: { ...DEFAULT_SETTINGS, masking: { ...DEFAULT_SETTINGS.masking, keepTurns: 7 } },
+		});
+	});
+
+	it("holds the defaults when there is no settings file", () => {
+		expect(runSettings("featherweight", join(dir, "missing.json"))).toEqual({
+			loaded: true,
+			settings: DEFAULT_SETTINGS,
+		});
+	});
+
+	it("holds the defaults when the file cannot be read, as featherweight itself falls back", () => {
+		const file = join(dir, "broken.json");
+		writeFileSync(file, "{ nope");
+		expect(runSettings("featherweight", file)).toEqual({ loaded: true, settings: DEFAULT_SETTINGS });
+	});
+
+	it("says featherweight was not loaded for the stock arm, whatever the file holds", () => {
+		const file = join(dir, "stock.json");
+		writeFileSync(file, JSON.stringify({ masking: { keepTurns: 7 } }));
+		expect(runSettings("stock", file)).toEqual({ loaded: false });
 	});
 });
