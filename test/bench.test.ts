@@ -2,7 +2,6 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS } from "../src/settings.ts";
 import {
 	changedFiles,
 	globToRegExp,
@@ -11,13 +10,14 @@ import {
 	parseStream,
 	parseTokenCount,
 	plan,
-	runSettings,
 	type RunResult,
+	runSettings,
 	summarize,
 	type TimedEvent,
 	totals,
 	windowFromModelList,
 } from "../bench/lib.ts";
+import { DEFAULT_SETTINGS } from "../src/settings.ts";
 
 const assistant = (usage: Record<string, number>, content: unknown[] = []) => ({
 	role: "assistant",

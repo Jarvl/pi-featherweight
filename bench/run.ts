@@ -39,8 +39,8 @@ import {
 	plan,
 	type RunResult,
 	runKey,
-	summarize,
 	runSettings,
+	summarize,
 	totals,
 	windowFromModelList,
 } from "./lib.ts";
