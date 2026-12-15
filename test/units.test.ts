@@ -54,6 +54,28 @@ describe("settings", () => {
 	});
 });
 
+describe("settings from before Built-in tools were left alone", () => {
+	it("loads a file that still sets the removed repair keys", async () => {
+		const old = join(dir, "old.json");
+		await writeFile(
+			old,
+			JSON.stringify({
+				repair: {
+					duplicateCheck: false,
+					syntaxCheck: false,
+					revertBrokenEdits: false,
+					fixIndentation: false,
+					hints: false,
+				},
+			}),
+		);
+		const result = loadSettings(old);
+		expect(result.error).toBeUndefined();
+		expect(result.settings.repair.hints).toBe(false);
+		expect(result.settings.repair.lengthRecovery).toBe(2);
+	});
+});
+
 describe("slots", () => {
 	const transcript = [
 		{

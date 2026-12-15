@@ -210,9 +210,6 @@ Better versions of read, search and edit (numbered chunks, names-only search res
 
 **To be removed**, all of which alter a Built-in tool:
 
-- rewriting `edit` arguments to fix indentation
-- the syntax check that undoes an `edit` or `write` on disk
-- the duplicate-line warning added to `edit` results
 - the hints added to failed `read` and `edit` results
 - "did you mean" suggestions on an unknown tool name, which guess from a table of aliases and from spelling and can point at the wrong tool
 

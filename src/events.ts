@@ -57,11 +57,7 @@ export interface FeatherweightEvents {
 export type GateResult = "pass" | "fail" | "gave_up" | "plan" | "cannot_start" | "baseline" | "preexisting";
 
 export type RepairKind =
-	| "duplicate"
-	| "reverted"
-	| "syntax_warning"
 	| "edit_hint"
-	| "indent_fixed"
 	| "tool_hint"
 	| "schema_hint"
 	| "loop_stop"

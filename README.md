@@ -30,7 +30,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
 > [!NOTE]
-> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and tool-call repair with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and error hints with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -51,7 +51,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
-| Repair and loop guard | Fixes malformed tool calls, stops repeated ones | None (hook) |
+| Error hints and loop guard | Adds hints to failed tool calls, stops repeated ones | None (hook) |
 | Completion gate | Runs the checks in the repo's AGENTS.md before "done" | Failures only |
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
 
@@ -143,11 +143,7 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
   },
   "repair": {
     "enabled": true,
-    "duplicateCheck": true,
-    "syntaxCheck": true,
-    "revertBrokenEdits": true,
     "hints": true,
-    "fixIndentation": true,
     "lengthRecovery": 2
   },
   "loopGuard": {
@@ -217,9 +213,9 @@ Saved outputs (what caps, masking, the handoff and the completion gate keep on d
 </details>
 
 <details>
-<summary><b>Tool-call repair</b> &nbsp;<code>repair</code></summary>
+<summary><b>Error hints</b> &nbsp;<code>repair</code></summary>
 
-Tool-call repair checks every `edit` and `write`. After an edit, if the last (or first) lines of the new text repeat the lines right next to it in the file, the result warns that they are probably duplicated, with both line ranges. When one result gets several notes, each note's one-line warning comes first and the file excerpts follow, so an output cap that keeps the start of the result drops excerpts before warnings. This is the usual way a small model duplicates code: it copies neighbouring lines it did not replace into its new text. JSON, JavaScript (`node --check`), TypeScript (the repo's own `typescript` package, or the one installed with this extension; syntax only) and Python (`ast`) files are parsed after the change. If the file parsed before and does not now, the change is undone and the model gets the error with the lines around it; a file that was already broken, or a new file, only gets a warning. Set `revertBrokenEdits` to false to always warn instead. When an edit's old text differs from the file only in indentation or trailing spaces (spaces for tabs, a level too deep) and matches one place line by line, it is fixed before the edit runs: the old text becomes the file's own lines, the new text is re-indented the same way, and the result says so. Errors also get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example; for a `read` of a path that doesn't exist, files with the same name in the repo; for an edit that changed nothing, where its new text already is in the file.
+An `edit` or `write` runs exactly as pi runs it: featherweight does not change its arguments, undo it on disk, or add notes to its result. Failed calls get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example; for a `read` of a path that doesn't exist, files with the same name in the repo; for an edit that changed nothing, where its new text already is in the file.
 
 When a reply is cut off at the output limit before it makes a tool call (usually a long stretch of thinking), pi would end the run with nothing done. Instead the model gets a short message to stop restating its reasoning and make its next tool call, up to `lengthRecovery` times per prompt (0 turns it off).
 
