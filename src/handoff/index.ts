@@ -9,6 +9,8 @@ import {
 	convertToLlm,
 	type ExtensionAPI,
 	type ExtensionContext,
+	getAgentDir,
+	SettingsManager,
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
 import { clip } from "../anchor/anchor.ts";
@@ -54,6 +56,17 @@ export interface HandoffOptions {
 	write?: (req: WriteRequest, ctx: ExtensionContext) => Promise<WriteResult>;
 	/** Builds the token counter for a model; tests replace it. */
 	counter?: MakeCounter;
+	/** pi's `compaction.reserveTokens` for the session's model; tests replace it. */
+	reserveTokens?: (ctx: ExtensionContext) => number | undefined;
+}
+
+/** Reads pi's own settings (global and project) for the reserve it compacts with. */
+function piReserveTokens(ctx: ExtensionContext): number | undefined {
+	try {
+		return SettingsManager.create(ctx.cwd, getAgentDir()).getCompactionReserveTokens(ctx.model);
+	} catch {
+		return undefined;
+	}
 }
 
 type Entry = { id: string; type: string; message?: Message };
@@ -97,8 +110,17 @@ export function registerHandoff(
 	const allowed = new Set(settings.tools.allow);
 	let sincePrompt = 0;
 
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
 		sincePrompt = 0;
+		// pi asks to compact at window - reserveTokens; the extension can only cancel earlier asks.
+		const window = tokenBudget(settings, ctx, opts).window;
+		const wanted = Math.floor(window * (1 - cfg.threshold));
+		const reserve = (opts.reserveTokens ?? piReserveTokens)(ctx);
+		if (reserve !== undefined && reserve < wanted && ctx.hasUI)
+			ctx.ui.notify(
+				`[featherweight] pi will ask to compact at ${Math.round(((window - reserve) / window) * 100)}% of the window, later than the Handoff threshold of ${Math.round(cfg.threshold * 100)}%. Set compaction.reserveTokens to ${wanted} in ~/.pi/agent/settings.json.`,
+				"warning",
+			);
 	});
 	// A new user prompt resets the loop guard.
 	pi.on("before_agent_start", () => {
