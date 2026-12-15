@@ -262,7 +262,7 @@ Within a session, three things keep a recently used tool usable without searchin
 
 - **Calls survive Masking.** Masking keeps the model's own calls and replaces only the results.
 - **Search results are never masked**, so the signature stays in context.
-- **The Handoff note carries a "Tools in use" list.** The harness builds it from the Transcript: tools not on the Allowlist with at least one successful call since the last Handoff, most recent first, at most 8. Two fixes are not built: the list should match the Allowlist by pattern, and it should leave out tools that have since been Unloaded.
+- **The Handoff note carries a "Tools in use" list.** The harness builds it from the Transcript: Loaded tools not on the Allowlist (matched by pattern) with at least one successful call since the last Handoff, most recent first, at most 8. Unloaded tools are left out, since the model cannot call them.
 
 Promote and Demote change the Allowlist itself, across sessions. **Not built.** Telemetry would propose each change at the end of a session and you would approve it, because it changes the stable prefix. It needs counts across sessions, which Telemetry does not keep yet.
 
@@ -349,7 +349,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
 2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner

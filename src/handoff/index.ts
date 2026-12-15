@@ -107,7 +107,6 @@ export function registerHandoff(
 	const cfg = settings.handoff;
 	if (!cfg.enabled) return;
 	const write = opts.write ?? writeWithModel;
-	const allowed = new Set(settings.tools.allow);
 	let sincePrompt = 0;
 
 	pi.on("session_start", (_event, ctx) => {
@@ -168,7 +167,7 @@ export function registerHandoff(
 		const noteTokens = budget.tokens(cfg.noteFraction);
 		const task = currentTask(messages, previous);
 		const plan = currentPlan(messages, previous);
-		const tools = toolsInUse(messages, allowed, pi.getAllTools());
+		const tools = toolsInUse(messages, settings.tools.allow, pi.getAllTools(), new Set(pi.getActiveTools()));
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
 		const parts = {
