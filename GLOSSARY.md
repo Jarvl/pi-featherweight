@@ -84,6 +84,36 @@ _Avoid_: Compaction (pi's own mechanism), summarising.
 The structured record of **Task**, **Plan**, files and findings that stands in for the **Turns** a **Handoff** replaced.
 _Avoid_: Summary, compaction summary, note.
 
+### Tools
+
+**Built-in tool**:
+A tool that pi itself provides, such as read, edit, write or bash. featherweight never changes what one is given, what it does or what it returns, apart from the **Cap**.
+_Avoid_: Core tool, internal tool, native tool.
+
+**Own tool**:
+A tool that featherweight provides itself.
+_Avoid_: Custom tool, lean tool.
+
+**Allowlist**:
+The tools offered to the model from the start of every session.
+_Avoid_: Whitelist, core tools, direct tools.
+
+**Load**:
+Turning on a tool that is not on the **Allowlist**, for the current session only, after the model searched for it.
+_Avoid_: Activate, enable, **Promote**.
+
+**Unload**:
+Turning a **Loaded** tool off again in the same session after it has gone unused.
+_Avoid_: Deactivate, **Demote**.
+
+**Promote**:
+Adding a tool to the **Allowlist**, so that every later session starts with it on.
+_Avoid_: Using "promote" for a **Load**.
+
+**Demote**:
+Removing a tool from the **Allowlist**.
+_Avoid_: Using "demote" for an **Unload**.
+
 ### Finishing the work
 
 **Completion gate**:

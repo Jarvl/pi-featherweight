@@ -38,7 +38,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 2. **End every call with the task.** The task, plan and current step go last, where a small model's attention is most reliable.
 3. **Never break the cached prefix.** Per-turn content goes at the tail, so llama.cpp reuses its KV cache and prompt processing stays near zero.
 4. **Check with code, not with instructions.** Completion checks, linting and format constraints run in the harness.
-5. **Everything is a module you can swap.** Each behaviour is its own extension with its own settings, measured against a baseline.
+5. **One module per behaviour, each with its own switch.** Every behaviour has its own settings and on/off switch, and is measured against a baseline. They ship as one extension.
 
 ## Modules
 
@@ -206,7 +206,7 @@ Output caps keep any single tool result, MCP tools included, within `toolOutputF
 
 Handoff compaction replaces pi's summary when the context passes `threshold` of the window. The old turns are replaced by a handoff note of at most `noteFraction` of the window. pi still keeps the full history in its session file. The harness writes the parts it knows for certain: the latest request as you wrote it, the plan from the `plan` tool, files read and changed, and the signatures of catalog tools in use. The model, with thinking off, writes the status and next step, the facts established, the changes made and the dead ends. Lines about writing the note are dropped, and when the work only read and searched, "Changes made" is set to none. If the model fails, the note keeps the harness parts. Only the last assistant reply is kept after the note. Its tool results have not been read by the model yet, so they stay in context and the note says so; the note writer does not see them. They share `keptFraction` of the window: small results stay whole, and larger ones keep their start, with the full output saved under `outputs.dir`. This keeps the first request after a handoff small. After `maxPerPrompt` handoffs without a new prompt, the turn stops. `/compact` always writes a handoff note, and its instructions focus the note.
 
-pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. For other window sizes, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
+pi starts compaction when the context passes the window minus its `compaction.reserveTokens` setting (16,384 by default), which is exactly 75% at a 64K window. Earlier attempts are cancelled until `threshold` is reached. Smaller windows need no change. For a window above 64K, set `compaction.reserveTokens` in `~/.pi/agent/settings.json` to a quarter of the window, so pi asks at the right moment. A larger window with the default reserve would otherwise compact later than 75%.
 
 </details>
 
