@@ -349,7 +349,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning
 2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner
