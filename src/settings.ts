@@ -155,8 +155,6 @@ export interface CapSettings {
 	toolOutputFraction: number;
 	/** Most of the context window project instruction files (AGENTS.md and the like) may use together. */
 	contextFilesFraction: number;
-	/** Replace a whole-file read that is over the cap with an outline, its first lines and a grep hint. */
-	fileMap: boolean;
 }
 
 export interface ThinkingSettings {
@@ -268,7 +266,6 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 		enabled: true,
 		toolOutputFraction: 0.15,
 		contextFilesFraction: 0.03,
-		fileMap: true,
 	},
 	thinking: {
 		budget: 0,
@@ -305,11 +302,19 @@ export function expandHome(path: string): string {
 	return path;
 }
 
+/** `caps.fileMap` is gone; a settings file that still sets it is read as if it did not. */
+function withoutFileMap(parsed: DeepPartial<Settings>): DeepPartial<Settings> {
+	if (!isPlainObject(parsed) || !isPlainObject(parsed.caps) || !("fileMap" in parsed.caps)) return parsed;
+	const { fileMap: _gone, ...caps } = parsed.caps as Record<string, unknown>;
+	return { ...parsed, caps } as DeepPartial<Settings>;
+}
+
 /**
  * The `outputs` block used to be two keys of `masking`. A settings file that still sets
  * `masking.outputsDir` or `masking.retentionDays` keeps working; the `outputs` keys win.
  */
 function withLegacyOutputs(parsed: DeepPartial<Settings>): DeepPartial<Settings> {
+	parsed = withoutFileMap(parsed);
 	if (!isPlainObject(parsed) || !isPlainObject(parsed.masking)) return parsed;
 	const { outputsDir, retentionDays, ...masking } = parsed.masking as Record<string, unknown>;
 	const legacy: Record<string, unknown> = {};
