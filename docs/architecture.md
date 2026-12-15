@@ -117,7 +117,7 @@ Command output and other results have their full text kept as a Saved output; a 
 
 Each result is capped on its own. There is no combined limit across results; see the known gap under Masking.
 
-If counting fails, the Cap falls back to an estimate. Today that is 4 characters per token, which digit-heavy output can exceed several times over. The design is 1 character per token, which can never overshoot. **Not built.**
+If counting fails, the Cap falls back to an estimate. That is 1 character per token, which can never overshoot (at 4, digit-heavy output could exceed its Budget several times over). The Fill estimate and the Anchor stay at 4.
 
 A whole-file read over the Cap is replaced today by a file map: an outline plus the first lines, steering the model to grep. That rewrites a Built-in tool's result into something else. **To be removed.**
 
@@ -349,7 +349,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the late-Handoff warning, restoring Loaded community tools on resume
 2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner

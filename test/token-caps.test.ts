@@ -120,7 +120,7 @@ describe("caps hook with real counts", () => {
 		expect(seen).toEqual({ apiKey: "sk-test", headers: undefined, baseUrl: undefined });
 	});
 
-	it("falls back to 4 characters per token when counting fails", async () => {
+	it("falls back to 1 character per token when counting fails", async () => {
 		const pi = fakePi();
 		registerCaps(pi.api, mergeSettings(DEFAULT_SETTINGS, { outputs: { dir } }), undefined, {
 			counter: () => async () => undefined,
@@ -132,8 +132,9 @@ describe("caps hook with real counts", () => {
 			ctx,
 		)) as { content: { text: string }[] };
 		const body = (r.content[0]?.text ?? "").split("\n[Output truncated")[0] ?? "";
-		expect(body.length).toBeLessThanOrEqual(6000);
-		expect(body.length).toBeGreaterThan(5900);
+		// 15% of 10,000 = 1,500 tokens, so at most 1,500 characters.
+		expect(body.length).toBeLessThanOrEqual(1500);
+		expect(body.length).toBeGreaterThan(1400);
 	});
 });
 
