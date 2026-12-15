@@ -141,7 +141,7 @@ The model writes its parts with thinking off and no tools. If that call fails, t
 
 The next call starts from the stable prefix, the note, and the last assistant reply with its tool results. The latest request is not kept as a separate message; the note carries it, and the Anchor restates it at the end. The kept tool results are ones the model has not read yet, so they stay, cut to a shared 10% of the window.
 
-The note's Budget is 10% of the window. The Plan and the file lists are clipped first (the Plan to 20% of the Budget, each file list to 8%), and each says when it was clipped, so the model's parts keep a usable share. If the note is still over, the model's parts are trimmed.
+The note's Budget is 10% of the window. The Plan and the file lists are clipped first (the Plan to 20% of the Budget, each file list to 8%), and each says when it was clipped, so the model's parts keep a usable share. The Plan is clipped by leaving out done steps (with a count), then shortening step text; a step not done is never dropped, because the Plan of record is read back from the note, even if that leaves the Plan over its share. If the note is still over, the model's parts are trimmed.
 
 A loop guard stops the turn after 3 Handoffs without new user input. pi still keeps the full session in its JSONL file, so `/tree` can revisit anything.
 

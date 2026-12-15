@@ -183,7 +183,7 @@ export interface NoteParts {
 	tools: string[];
 	/** Calls whose results follow the note and the model has not read yet. */
 	pending?: string[];
-	/** Most characters the Plan may take; later steps are clipped past it. No limit when unset. */
+	/** Most characters the Plan may take before done steps are left out and step text is shortened. No limit when unset. */
 	planChars?: number;
 	/** Most characters each file list may take; later files are clipped past it. No limit when unset. */
 	fileChars?: number;
@@ -200,20 +200,34 @@ const list = (xs: string[], max: number, chars = Number.POSITIVE_INFINITY) => {
 	return n < xs.length ? `${xs.slice(0, n).join(", ")}, and ${xs.length - n} more` : xs.join(", ");
 };
 
-/** The Plan section, cut to `chars` characters if it is longer, with a line saying so. */
+/** What a Plan line costs beyond its text: the status mark, the space after it and the line break, with a little slack. */
+const STEP_MARKUP_CHARS = 6;
+/** Step text is never shortened below this many characters. */
+const MIN_STEP_CHARS = 40;
+
+/**
+ * The Plan section. A Plan longer than `chars` is cut by collapsing the done steps first (left out,
+ * with a count), then by shortening the text of the steps that are left. A step that is not done is
+ * never dropped: the Plan of record is read back from this section, so a dropped step would be lost.
+ * If the steps not done exceed `chars` even at the shortest, they are all kept anyway.
+ */
 function planSection(plan: PlanStep[], chars: number | undefined): string {
-	let shown = plan.length;
-	if (chars !== undefined) {
-		let used = 0;
-		shown = 0;
-		for (const step of plan) {
-			used += step.text.length + 6;
-			if (shown > 0 && used > chars) break;
-			shown++;
-		}
-	}
-	const head = `Plan (${planProgress(plan)}):\n${notePlanSection(plan.slice(0, shown))}`;
-	return shown < plan.length ? `${head}\n(Plan clipped: showing ${shown} of ${plan.length} steps.)` : head;
+	const cost = (steps: readonly PlanStep[]) =>
+		steps.reduce((sum, s) => sum + s.text.length + STEP_MARKUP_CHARS, 0);
+	const heading = `Plan (${planProgress(plan)}):`;
+	if (chars === undefined || cost(plan) <= chars) return `${heading}\n${notePlanSection(plan)}`;
+
+	const open = plan.filter((s) => s.status !== "done");
+	const collapsed = plan.length - open.length;
+	const fits = cost(open) <= chars;
+	const each = Math.max(MIN_STEP_CHARS, Math.floor(chars / Math.max(1, open.length)) - STEP_MARKUP_CHARS);
+	const shown = fits ? open : open.map((s) => ({ ...s, text: clip(s.text, each) }));
+	const said = [
+		collapsed ? `${collapsed} done step${collapsed === 1 ? "" : "s"} left out` : "",
+		fits ? "" : "long steps shortened",
+	].filter(Boolean);
+	const note = `(Plan clipped: ${said.join(", ")}; every step not done is kept.)`;
+	return shown.length ? `${heading}\n${notePlanSection(shown)}\n${note}` : `${heading}\n${note}`;
 }
 
 const TASK_HEAD = "Task (the user's latest request, as written):";

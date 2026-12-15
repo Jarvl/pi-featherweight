@@ -251,13 +251,13 @@ describe("handoff hook", () => {
 	const SECTIONS =
 		"Status and next step:\nfixing the build\n\nFacts established:\n- the error is in a.ts\n\nChanges made:\n- edited a.ts\n\nDead ends:\n- reinstalling";
 
-	function bigState(steps: number, files: number): Msg[] {
+	function bigState(steps: number, files: number, notDone = 20): Msg[] {
 		const msgs: Msg[] = [
 			user("Find why the build fails and fix it."),
 			call("p", "plan", {
 				steps: Array.from({ length: steps }, (_, i) => ({
 					text: `step ${i} ${"w".repeat(80)}`,
-					status: "todo",
+					status: i >= steps - notDone ? (i === steps - notDone ? "doing" : "todo") : "done",
 				})),
 			}),
 			result("p", "plan", "Plan saved"),
@@ -289,8 +289,28 @@ describe("handoff hook", () => {
 		])
 			expect(note).toContain(part);
 		expect(note.length).toBeLessThanOrEqual(4000);
-		expect(note).toMatch(/Plan clipped: showing \d+ of 200 steps/);
+		expect(note).toMatch(/Plan clipped: 180 done steps left out/);
 		expect(note).toMatch(/Files read: .*and \d+ more/);
+	});
+
+	it("keeps every step that is not done in the Plan across two handoffs", async () => {
+		const { compact } = setup(vi.fn(async (_req: WriteRequest) => ({ text: SECTIONS })));
+		const prep = (msgs: Msg[], previousSummary?: string) => ({
+			preparation: {
+				messagesToSummarize: msgs,
+				turnPrefixMessages: [],
+				firstKeptEntryId: "e5",
+				tokensBefore: 8000,
+				previousSummary,
+			},
+		});
+		const first = (await compact(prep(bigState(200, 10, 30))))?.compaction?.summary ?? "";
+		const second =
+			(await compact(prep([{ role: "user", content: "and then?" } as Msg], first)))?.compaction?.summary ?? "";
+		const plan = notePlan(second) ?? [];
+		expect(plan.filter((s) => s.status !== "done")).toHaveLength(30);
+		for (let i = 170; i < 200; i++) expect(plan.some((s) => s.text.startsWith(`step ${i} `))).toBe(true);
+		expect(second).toMatch(/Plan clipped/);
 	});
 
 	it("leaves a note with a short Plan unchanged", () => {
