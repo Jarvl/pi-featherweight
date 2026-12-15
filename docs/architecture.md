@@ -117,7 +117,7 @@ Command output and other results have their full text kept as a Saved output; a 
 
 Each result is capped on its own. There is no combined limit across results; see the known gap under Masking.
 
-If counting fails, the Cap falls back to an estimate. Today that is 4 characters per token, which digit-heavy output can exceed several times over. The design is 1 character per token, which can never overshoot. **Not built.**
+If counting fails, the Cap falls back to an estimate. That is 1 character per token, which can never overshoot (at 4, digit-heavy output could exceed its Budget several times over). The Fill estimate and the Anchor stay at 4.
 
 A whole-file read over the Cap is capped like any other read: it keeps its head and points back to the file at the next offset. ADR 0004 explains why there is no file map.
 
@@ -345,7 +345,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (earlier requests), the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (earlier requests), the late-Handoff warning, restoring Loaded community tools on resume
 2. Telemetry: the finer slot split, malformed tool calls by kind
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner
