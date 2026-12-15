@@ -14,7 +14,6 @@ import {
 	messagesOf,
 	type Request,
 	reply,
-	resultText,
 	startScenario,
 	textOf,
 } from "./scenario.ts";
