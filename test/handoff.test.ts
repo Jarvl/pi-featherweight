@@ -306,7 +306,8 @@ describe("handoff hook", () => {
 		});
 		const first = (await compact(prep(bigState(200, 10, 30))))?.compaction?.summary ?? "";
 		const second =
-			(await compact(prep([{ role: "user", content: "and then?" } as Msg], first)))?.compaction?.summary ?? "";
+			(await compact(prep([{ role: "user", content: "and then?" } as Msg], first)))?.compaction?.summary ??
+			"";
 		const plan = notePlan(second) ?? [];
 		expect(plan.filter((s) => s.status !== "done")).toHaveLength(30);
 		for (let i = 170; i < 200; i++) expect(plan.some((s) => s.text.startsWith(`step ${i} `))).toBe(true);
