@@ -345,15 +345,14 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the late-Handoff warning
-2. Masking the largest already-read results first (separate issue)
-3. The settings sweep in the benchmark runner
-4. The system prompt rewritten into at most 12 small-model rules
-5. The budget alarm
-6. Skills for common CLIs
-7. Promote and Demote
-8. Side-model jobs, `/big`, `/think` and the lessons file
-9. Narrowing Completion checks to the files that changed
+1. Masking the largest already-read results first (separate issue)
+2. The settings sweep in the benchmark runner
+3. The system prompt rewritten into at most 12 small-model rules
+4. The budget alarm
+5. Skills for common CLIs
+6. Promote and Demote
+7. Side-model jobs, `/big`, `/think` and the lessons file
+8. Narrowing Completion checks to the files that changed
 
 A baseline of stock pi at 64K and 32K on the task set, with thinking off and on, has tooling but no recorded results yet.
 
