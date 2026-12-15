@@ -204,13 +204,9 @@ The extension never changes what a Built-in tool is given, what it does on disk 
 Two exceptions and allowances:
 
 - **The Cap** cuts an oversized result (see Context lifecycle).
-- **Two notes on pi's own errors**, where no tool ran. When a call fails validation, the note shows the correct argument shape for the tool the model named. When the model names a tool that exists but is off, the note says so and points to `tool_search`. Neither ever points at a tool the model did not name.
+- **Two notes on pi's own errors**, where no tool ran. When a call fails validation, the note shows the correct argument shape for the tool the model named. When the model names a tool that exists but is off, the note says so and points to `tool_search`. When the name matches no tool, the note lists the tools that are on. None ever points at a tool the model did not name.
 
 Better versions of read, search and edit (numbered chunks, names-only search results, an edit that checks syntax) would be built as Own tools. That is out of scope for now.
-
-**To be removed**, all of which alter a Built-in tool:
-
-- "did you mean" suggestions on an unknown tool name, which guess from a table of aliases and from spelling and can point at the wrong tool
 
 ### Loop guards
 
@@ -338,7 +334,6 @@ Built:
 
 To be removed:
 
-- The changes to Built-in tools listed under "Built-in tools are left alone"
 - The "every N turns" Masking trigger
 - Cut-off reply recovery, once the thinking budget is on
 

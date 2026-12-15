@@ -215,7 +215,7 @@ Saved outputs (what caps, masking, the handoff and the completion gate keep on d
 <details>
 <summary><b>Error hints</b> &nbsp;<code>repair</code></summary>
 
-An `edit` or `write` runs exactly as pi runs it: featherweight does not change its arguments, undo it on disk, or add notes to its result. A failed `read` or `edit` returns pi's own error and nothing more. Pi's own errors where no tool ran get a note: for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
+An `edit` or `write` runs exactly as pi runs it: featherweight does not change its arguments, undo it on disk, or add notes to its result. A failed `read` or `edit` returns pi's own error and nothing more. Pi's own errors where no tool ran get a note: for a name that matches no tool, such as `read_file`, the list of tools that are on (or, if the name is exactly a tool that is off, a note to find it with `tool_search`); it never suggests a tool the model did not name; for arguments the schema rejects, the tool's signature and an example.
 
 When a reply is cut off at the output limit before it makes a tool call (usually a long stretch of thinking), pi would end the run with nothing done. Instead the model gets a short message to stop restating its reasoning and make its next tool call, up to `lengthRecovery` times per prompt (0 turns it off).
 
