@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { charsForTokens, type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
+import { type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
@@ -95,9 +95,9 @@ export function registerCaps(
 		// Errors and pi's pointer to the full log are at the end of bash output, so keep the end.
 		const tail = TAIL_TOOLS.has(event.toolName);
 		const cut = tail ? capTail : capHead;
-		// Count real tokens with llama.cpp; if that fails, fall back to 4 characters per token.
+		// Count real tokens with llama.cpp; if that fails, fall back to 1 character per token, which cannot exceed the Budget.
 		const fit = await fitTokens(full, maxTokens, budget.count, cut);
-		const capped = fit ? fit.capped : cut(full, charsForTokens(maxTokens));
+		const capped = fit ? fit.capped : cut(full, maxTokens);
 		if (!capped) {
 			if (isRead && !event.isError) noteRead(readPath, cwd, offset ?? 1, full);
 			return undefined;
@@ -180,8 +180,7 @@ export function registerCaps(
 		const chars = files.reduce((n, f) => n + f.content.length, 0);
 		if (chars <= maxTokens) return undefined;
 		const result =
-			(await capContextFilesTokens(files, maxTokens, budget.count)) ??
-			capContextFiles(files, charsForTokens(maxTokens));
+			(await capContextFilesTokens(files, maxTokens, budget.count)) ?? capContextFiles(files, maxTokens);
 		if (result.cut === 0) return undefined;
 		// Collections are mutable; pi rebuilds the prompt sections from them.
 		files.splice(0, files.length, ...result.files);

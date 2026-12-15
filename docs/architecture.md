@@ -47,7 +47,7 @@ Some Budgets are enforced by cutting. Others cover text the extension cannot cut
 | One tool result | 4.8K (15%) | The Cap. The note pointing to the rest is added on top, so a capped result can run 2 to 4% over | Cut in `tool_result` |
 | Response headroom | 4K | Thinking, then the tool call | pi and llama.cpp settings; the extension sets nothing |
 
-Telemetry splits each call's prompt tokens into system prompt, tool definitions, working turns and Anchor. Splitting out the skill index, project memory and the Handoff note, so every row above has its own number, is not built. A budget alarm that warns when a measured slot passes its target is not built.
+Telemetry splits each call's prompt tokens into system prompt, skill index, project memory, tool definitions, working turns, Handoff note and Anchor, so every row above has its own number. A slot with nothing in it (no skills, no AGENTS.md, no Handoff yet) reports zero. A budget alarm that warns when a measured slot passes its target is not built.
 
 These numbers are starting points; the first build step measures real overhead so the Budgets can be set from data.
 
@@ -117,7 +117,7 @@ Command output and other results have their full text kept as a Saved output; a 
 
 Each result is capped on its own. There is no combined limit across results; see the known gap under Masking.
 
-If counting fails, the Cap falls back to an estimate. Today that is 4 characters per token, which digit-heavy output can exceed several times over. The design is 1 character per token, which can never overshoot. **Not built.**
+If counting fails, the Cap falls back to an estimate. That is 1 character per token, which can never overshoot (at 4, digit-heavy output could exceed its Budget several times over). The Fill estimate and the Anchor stay at 4.
 
 A whole-file read over the Cap is capped like any other read: it keeps its head and points back to the file at the next offset. ADR 0004 explains why there is no file map.
 
@@ -305,7 +305,7 @@ Every module ships with a switch and gets judged against a baseline. The Telemet
 | Prompt processing time and cached tokens | llama.cpp response timings | Confirms the prefix is being reused |
 | Generation tokens per second | llama.cpp response timings | Speed you actually feel |
 | Handoffs per task | `session_compact` | Too many means Budgets are too loose or the window is too small |
-| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments. Not built | Main failure mode of small models |
+| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments | Main failure mode of small models |
 | Task pass or fail | Benchmarks | The only metric that says it got better |
 
 Two benchmarks compare stock pi with featherweight:
@@ -345,16 +345,15 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
-2. Telemetry: the finer slot split, malformed tool calls by kind
-3. Masking the largest already-read results first (separate issue)
-4. The settings sweep in the benchmark runner
-5. The system prompt rewritten into at most 12 small-model rules
-6. The budget alarm
-7. Skills for common CLIs
-8. Promote and Demote
-9. Side-model jobs, `/big`, `/think` and the lessons file
-10. Narrowing Completion checks to the files that changed
+1. Fixes to what exists: the late-Handoff warning
+2. Masking the largest already-read results first (separate issue)
+3. The settings sweep in the benchmark runner
+4. The system prompt rewritten into at most 12 small-model rules
+5. The budget alarm
+6. Skills for common CLIs
+7. Promote and Demote
+8. Side-model jobs, `/big`, `/think` and the lessons file
+9. Narrowing Completion checks to the files that changed
 
 A baseline of stock pi at 64K and 32K on the task set, with thinking off and on, has tooling but no recorded results yet.
 

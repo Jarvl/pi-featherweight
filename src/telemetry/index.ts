@@ -9,7 +9,9 @@ import type { EventBus, FeatureRecord } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
+import { malformedKind } from "./malformed.ts";
 import {
+	EXACT_SLOTS,
 	type ExactSlot,
 	estimateTokens,
 	fixedTexts,
@@ -147,7 +149,7 @@ export function registerTelemetry(
 		pending.slotChars = measureSlots(event.messages);
 		const texts = fixedTexts(event.messages);
 		const exact: Partial<Record<ExactSlot, Promise<number | undefined>>> = {};
-		for (const slot of ["system", "tools"] as const) {
+		for (const slot of EXACT_SLOTS) {
 			const text = texts[slot];
 			const key = `${ctx.model?.id ?? ""}\n${text}`;
 			let entry = counts.get(slot);
@@ -176,7 +178,7 @@ export function registerTelemetry(
 		const call = pending ?? { startedAt: Date.now() };
 		pending = undefined;
 		const exact: Partial<Record<ExactSlot, number>> = {};
-		for (const slot of ["system", "tools"] as const) {
+		for (const slot of EXACT_SLOTS) {
 			const n = await call.exact?.[slot];
 			if (n !== undefined) exact[slot] = n;
 		}
@@ -212,6 +214,7 @@ export function registerTelemetry(
 			ms: event.durationMs,
 			out_chars: resultChars(event.result),
 			loaded: loadedTools(event.result),
+			malformed: event.isError ? malformedKind(event.result) : undefined,
 		});
 	});
 

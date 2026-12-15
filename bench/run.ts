@@ -403,6 +403,8 @@ async function runOne(r: PlannedRun, lane: string): Promise<void> {
 		...totals(metrics.calls),
 		toolCalls: metrics.toolCalls,
 		toolErrors: metrics.toolErrors,
+		unknownTools: metrics.unknownTools,
+		badArguments: metrics.badArguments,
 		compactions: metrics.compactions,
 		window: windows.get(r.model),
 		remote: model.remote || undefined,
