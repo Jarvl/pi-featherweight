@@ -20,10 +20,11 @@ describe("edit and write are left alone", () => {
 		});
 		await s.prompt("Change the return value.");
 
-		expect(resultText(s.requests[1], "e1")).toContain("Could not find");
+		const result = resultText(s.requests[1], "e1") ?? "";
+		expect(result).toContain("Could not find");
+		expect(result).not.toContain("exactly as they are in the file");
 		expect(s.file("a.ts")).toBe(original);
-		// The hint on a failed edit is a separate behaviour; nothing else is recorded.
-		expect((await s.end()).flatMap((r) => (r.ev === "repair" ? [r.kind] : []))).toEqual(["edit_hint"]);
+		expect((await s.end()).filter((r) => r.ev === "repair")).toEqual([]);
 	});
 
 	test("a write that breaks a file's syntax stays on disk, with pi's own result", async () => {

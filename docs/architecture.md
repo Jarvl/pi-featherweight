@@ -210,7 +210,6 @@ Better versions of read, search and edit (numbered chunks, names-only search res
 
 **To be removed**, all of which alter a Built-in tool:
 
-- the hints added to failed `read` and `edit` results
 - "did you mean" suggestions on an unknown tool name, which guess from a table of aliases and from spelling and can point at the wrong tool
 
 ### Loop guards

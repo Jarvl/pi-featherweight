@@ -214,8 +214,6 @@ export function formatSummary(s: SessionSummary): string {
 		);
 	}
 	const repairLabels: Record<Exclude<RepairKind, "loop_stop">, string> = {
-		edit_hint: "edit-not-found hints",
-		path_hint: "missing-path hints",
 		tool_hint: "wrong-tool hints",
 		schema_hint: "argument hints",
 		length_recovery: "replies cut off at the output limit, continued",

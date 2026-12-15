@@ -1,80 +1,23 @@
 /**
- * Hints on tool errors, and the loop guard. Neither changes a tool: an `edit` or `write` runs and
- * returns exactly as pi runs it (ADR 0004).
+ * Notes on pi's own errors where no tool ran, and the loop guard. Neither changes a tool: a
+ * Built-in tool runs and returns exactly as pi runs it, errors included (ADR 0004).
  *
- * - Hints on errors: edit text not found, unknown or switched-off tools, arguments the schema
- *   rejects. pi reports the last two without calling `tool_result`, so they are added in
- *   `message_end`.
+ * - Notes on errors: unknown or switched-off tools, and arguments the schema rejects. pi reports
+ *   both without calling `tool_result`, so they are added in `message_end`.
  * - Loop guard: a last resort that stops the run when the same call, with the same arguments,
  *   comes `stopAt` times in a row. Repeats before that run normally.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EventBus, RepairKind } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { PLAN_TOOL_NAME, textOf } from "../transcript.ts";
-import { editsOf, notFoundHint } from "./edits.ts";
-import { missingPathHint, noChangeHint, schemaHint, unknownToolHint } from "./hints.ts";
-
-const MAX_FILE = 1_000_000;
-
-type Text = { type: "text"; text: string };
-
-function pathOf(input: Record<string, unknown>, cwd: string): string | undefined {
-	const raw =
-		typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
-	if (!raw) return undefined;
-	const p = raw.startsWith("@") ? raw.slice(1) : raw;
-	return isAbsolute(p) ? p : resolve(cwd, p);
-}
-
-function readSmall(path: string): string | undefined {
-	try {
-		if (!existsSync(path) || statSync(path).size > MAX_FILE) return undefined;
-		return readFileSync(path, "utf8");
-	} catch {
-		return undefined;
-	}
-}
+import { schemaHint, unknownToolHint } from "./hints.ts";
 
 export function registerRepair(pi: ExtensionAPI, settings: Settings, bus?: EventBus): void {
 	const cfg = settings.repair;
 	if (!cfg.enabled || !cfg.hints) return;
 	const report = (kind: RepairKind, tool: string) => bus?.emit("repair", { kind, tool });
-
-	pi.on("tool_result", (event, ctx) => {
-		if (!event.isError) return undefined;
-		const input = (event.input ?? {}) as Record<string, unknown>;
-		const path = pathOf(input, ctx.cwd);
-		if (!path) return undefined;
-		const append = (text: string) => ({ content: [...event.content, { type: "text", text } as Text] });
-
-		if (event.toolName === "read") {
-			if (!/ENOENT|no such file/i.test(textOf(event.content))) return undefined;
-			const hint = missingPathHint(ctx.cwd, path);
-			if (!hint) return undefined;
-			report("path_hint", event.toolName);
-			return append(hint);
-		}
-		if (event.toolName !== "edit") return undefined;
-		if (/^No changes made to /.test(textOf(event.content).trim())) {
-			const file = readSmall(path);
-			if (file === undefined) return undefined;
-			report("edit_hint", event.toolName);
-			return append(noChangeHint(file, editsOf(input)));
-		}
-		const m = /Could not find (?:edits\[(\d+)\]|the exact text)/.exec(textOf(event.content));
-		if (!m) return undefined;
-		const edit = editsOf(input)[m[1] === undefined ? 0 : Number(m[1])];
-		const file = readSmall(path);
-		if (!edit || file === undefined) return undefined;
-		const hint = notFoundHint(file, edit.oldText);
-		if (!hint) return undefined;
-		report("edit_hint", event.toolName);
-		return append(hint);
-	});
 
 	pi.on("message_end", (event) => {
 		const m = event.message as { role?: string; isError?: boolean; content?: unknown; toolName?: string };
