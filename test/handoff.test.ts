@@ -477,6 +477,84 @@ describe("handoff hook", () => {
 	});
 });
 
+describe("earlier requests in the note", () => {
+	const reply = (text: string): Msg => ({ role: "assistant", content: [{ type: "text", text }] });
+
+	async function handoff(msgs: Msg[], previousSummary?: string) {
+		const pi = fakePi();
+		const write = vi.fn(async () => ({ text: "Status and next step:\nkeep going" }));
+		registerHandoff(pi.api, DEFAULT_SETTINGS, undefined, { write, counter: () => async () => undefined });
+		const entries = msgs.map((m, i) => ({ id: `e${i}`, type: "message", message: m }));
+		const [h] = pi.handlers.get("session_before_compact") ?? [];
+		const r = (await h?.(
+			{
+				reason: "manual",
+				signal: new AbortController().signal,
+				branchEntries: entries,
+				preparation: {
+					messagesToSummarize: msgs,
+					turnPrefixMessages: [],
+					firstKeptEntryId: `e${msgs.length - 1}`,
+					tokensBefore: 9000,
+					previousSummary,
+				},
+			},
+			{
+				model: { id: "m", contextWindow: 10000 },
+				hasUI: false,
+				abort: vi.fn(),
+				sessionManager: { getSessionId: () => "s" },
+			},
+		)) as { compaction: { summary: string } };
+		return r.compaction.summary;
+	}
+
+	const taskSection = (note: string) => /Task \([\s\S]*?(?=\n\nStatus and next step)/.exec(note)?.[0] ?? "";
+
+	it("shows both requests after two prompts, the latest last and as written", async () => {
+		const note = await handoff([
+			user("Fix the login bug on Safari."),
+			reply("Looking."),
+			user("continue"),
+			reply("Still looking."),
+		]);
+		expect(noteTask(note)).toBe("continue");
+		const section = taskSection(note);
+		expect(section).toContain("- Fix the login bug on Safari.");
+		expect(section.indexOf("Fix the login bug")).toBeLessThan(section.indexOf("<task>\ncontinue\n</task>"));
+	});
+
+	it("still carries the first note's Task after a second handoff", async () => {
+		const first = await handoff([user("Fix the login bug."), reply("ok"), user("yes, do that"), reply("ok")]);
+		const second = await handoff([reply("working")], first);
+		expect(noteTask(second)).toBe("yes, do that");
+		expect(second).toContain("- Fix the login bug.");
+
+		const third = await handoff([user("now add tests"), reply("ok")], second);
+		expect(noteTask(third)).toBe("now add tests");
+		expect(third).toContain("- Fix the login bug.\n- yes, do that");
+	});
+
+	it("keeps the Task section within its share of the note", async () => {
+		const msgs: Msg[] = [];
+		for (let i = 0; i < 30; i++) msgs.push(user(`request ${i} ${"w".repeat(300)}`), reply("ok"));
+		msgs.push(user("the latest request"), reply("ok"));
+		const note = await handoff(msgs);
+		// 30% of a 10% note of a 10,000-token window, at 4 characters per token.
+		expect(taskSection(note).length).toBeLessThanOrEqual(1200);
+		expect(noteTask(note)).toBe("the latest request");
+		expect(note).toContain("request 29 ");
+		expect(note).not.toContain("request 0 ");
+		expect(note).toMatch(/\d+ older requests? left out/);
+	});
+
+	it("leaves a single-prompt note as it was", async () => {
+		const note = await handoff([user("Fix it."), reply("ok")]);
+		expect(note).toContain("Task (the user's latest request, as written):\n<task>\nFix it.\n</task>");
+		expect(note).not.toContain("<earlier>");
+	});
+});
+
 describe("anchor after a handoff", () => {
 	it("takes the task and plan from the note when the old messages are gone", () => {
 		const note = buildNote({

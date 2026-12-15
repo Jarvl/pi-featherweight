@@ -4,10 +4,12 @@
  * writes status, facts, changes and dead ends.
  */
 
+import { clip } from "../anchor/anchor.ts";
 import { isAllowed } from "../tools/catalog.ts";
 import {
 	HANDOFF_TAG,
 	type Message,
+	noteEarlierSection,
 	notePlanSection,
 	noteTaskSection,
 	PLAN_TOOL_NAME,
@@ -170,6 +172,10 @@ export function cleanBody(body: string, opts: { noChanges: boolean }): string {
 
 export interface NoteParts {
 	task?: string;
+	/** Requests before the Task, oldest first. Shown clipped, newest kept, within `taskChars`. */
+	earlier?: string[];
+	/** Most characters the whole Task section may take. No limit when unset. */
+	taskChars?: number;
 	plan?: PlanStep[];
 	/** The model-written sections. */
 	body: string;
@@ -210,12 +216,41 @@ function planSection(plan: PlanStep[], chars: number | undefined): string {
 	return shown < plan.length ? `${head}\n(Plan clipped: showing ${shown} of ${plan.length} steps.)` : head;
 }
 
+const TASK_HEAD = "Task (the user's latest request, as written):";
+const TASK_HEAD_WITH_EARLIER = "Task (earlier requests first, then the latest request as written):";
+/** The longest an earlier request is shown. */
+const EARLIER_ITEM_CHARS = 200;
+
+/**
+ * The Task section: the latest request as written, under a short clipped list of earlier ones when
+ * there are any. The list gets what `taskChars` leaves after the latest request; the newest earlier
+ * requests are kept and the count of older ones is given.
+ */
+function taskSection(task: string, earlier: readonly string[], taskChars: number | undefined): string {
+	const latest = noteTaskSection(task);
+	if (!earlier.length) return `${TASK_HEAD}\n${latest}`;
+	const overhead = TASK_HEAD_WITH_EARLIER.length + noteEarlierSection([]).length + latest.length + 4;
+	const omit = (n: number) => `(${n} older request${n === 1 ? "" : "s"} left out)\n`;
+	let room = (taskChars ?? Number.POSITIVE_INFINITY) - overhead;
+	const shown: string[] = [];
+	for (let i = earlier.length - 1; i >= 0; i--) {
+		const reserve = i > 0 ? omit(i).length : 0;
+		const item = clip(earlier[i] as string, Math.min(EARLIER_ITEM_CHARS, room - reserve - 3));
+		if (room - reserve < 30 || item.length + 3 > room - reserve) break;
+		shown.unshift(item);
+		room -= item.length + 3;
+	}
+	if (!shown.length) return `${TASK_HEAD}\n${latest}`;
+	const left = earlier.length - shown.length;
+	return `${TASK_HEAD_WITH_EARLIER}\n${left ? omit(left) : ""}${noteEarlierSection(shown)}\n${latest}`;
+}
+
 /** Assembles the note. Harness parts go first; the model's sections follow. */
 export function buildNote(p: NoteParts): string {
 	const parts = [
 		"Context was compacted to save space. This note replaces the earlier conversation; the full history is still in the session file.",
 	];
-	if (p.task) parts.push(`Task (the user's latest request, as written):\n${noteTaskSection(p.task)}`);
+	if (p.task) parts.push(taskSection(p.task, p.earlier ?? [], p.taskChars));
 	if (p.plan?.length) parts.push(planSection(p.plan, p.planChars));
 	parts.push(p.body.trim());
 	const files: string[] = [];

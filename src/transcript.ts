@@ -146,6 +146,7 @@ export function planProgress(plan: readonly PlanStep[]): string {
 
 const TASK_SECTION = "task";
 const PLAN_SECTION = "plan";
+const EARLIER_SECTION = "earlier";
 
 const section = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
 const sectionOf = (note: string, tag: string) =>
@@ -156,6 +157,11 @@ export function noteTaskSection(task: string): string {
 	return section(TASK_SECTION, task);
 }
 
+/** The section of a Handoff note that lists the earlier requests, oldest first, one per line. */
+export function noteEarlierSection(requests: readonly string[]): string {
+	return section(EARLIER_SECTION, requests.map((r) => `- ${r}`).join("\n"));
+}
+
 /** The section of a Handoff note that records the Plan. */
 export function notePlanSection(plan: readonly PlanStep[]): string {
 	return section(PLAN_SECTION, renderPlan(plan));
@@ -164,6 +170,15 @@ export function notePlanSection(plan: readonly PlanStep[]): string {
 /** The Task recorded in a Handoff note. */
 export function noteTask(note: string): string | undefined {
 	return sectionOf(note, TASK_SECTION)?.trim() || undefined;
+}
+
+/** The earlier requests recorded in a Handoff note, oldest first. */
+export function noteEarlier(note: string): string[] {
+	return (sectionOf(note, EARLIER_SECTION) ?? "")
+		.split("\n")
+		.filter((l) => l.startsWith("- "))
+		.map((l) => l.slice(2).trim())
+		.filter(Boolean);
 }
 
 /** The Plan recorded in a Handoff note. */
@@ -208,6 +223,33 @@ export function currentTask(messages: readonly Message[], previousNote?: string)
 		(m) => (m.role === "user" && !isAnchor(m) ? textOf(m.content).trim() || undefined : undefined),
 		noteTask,
 	);
+}
+
+/**
+ * The requests before the current Task, oldest first, each on one line: those the last Handoff
+ * note carried, its Task once a newer request has replaced it, and the user messages since that
+ * note except the latest. Nothing is carried that predates the earliest note we can see.
+ */
+export function earlierRequests(messages: readonly Message[], previousNote?: string): string[] {
+	const since: string[] = [];
+	let base = previousNote !== undefined && isHandoffNote(previousNote) ? previousNote : undefined;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (!m) continue;
+		const note = handoffNoteOf(m);
+		if (note !== undefined) {
+			base = note;
+			break;
+		}
+		if (m.role === "user" && !isAnchor(m)) {
+			const text = textOf(m.content).replace(/\s+/g, " ").trim();
+			if (text) since.unshift(text);
+		}
+	}
+	const carried = base ? noteEarlier(base) : [];
+	if (since.length === 0) return carried;
+	const before = base ? noteTask(base) : undefined;
+	return [...carried, ...(before ? [before.replace(/\s+/g, " ")] : []), ...since.slice(0, -1)];
 }
 
 /**
