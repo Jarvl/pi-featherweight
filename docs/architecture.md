@@ -123,7 +123,7 @@ A whole-file read over the Cap is replaced today by a file map: an outline plus 
 
 ### Handoff
 
-Compaction is a Handoff, not a summary of everything. pi decides when to ask: at the window minus its `compaction.reserveTokens` setting (16,384 by default). The extension cannot make pi ask earlier; it cancels any ask below 75% of the window. So the Handoff lands at 75% for windows up to 64K. Above that, with pi's default, it lands later (87.5% at 128K) unless `reserveTokens` is set to a quarter of the window. A warning at session start when pi's settings would make it land late is not built.
+Compaction is a Handoff, not a summary of everything. pi decides when to ask: at the window minus its `compaction.reserveTokens` setting (16,384 by default). The extension cannot make pi ask earlier; it cancels any ask below 75% of the window. So the Handoff lands at 75% for windows up to 64K. Above that, with pi's default, it lands later (87.5% at 128K) unless `reserveTokens` is set to a quarter of the window. At session start the extension warns when pi's settings would make it land late, naming `compaction.reserveTokens` and the value to use.
 
 The Handoff note has parts written by the harness, which it knows for certain, and parts written by the model:
 
