@@ -118,7 +118,12 @@ describe("note parts", () => {
 		const names = Array.from({ length: 10 }, (_, i) => `t${i}`);
 		const msgs = names.flatMap((n) => [call(n, n, {}), result(n, n, "ok")]);
 		const out = toolsInUse(msgs, [], [], new Set(names));
-		expect(out).toEqual(names.slice(2).reverse().map((n) => `${n}()`));
+		expect(out).toEqual(
+			names
+				.slice(2)
+				.reverse()
+				.map((n) => `${n}()`),
+		);
 	});
 
 	it("clips long transcripts keeping the start and most of the end", () => {
