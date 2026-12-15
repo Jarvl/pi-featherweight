@@ -88,8 +88,37 @@ describe("note parts", () => {
 				parameters: { properties: { query: {}, limit: {} }, required: ["query"] },
 			},
 		];
-		expect(toolsInUse(msgs, new Set(["read"]), tools)).toEqual(["mcp__docs__query(query, limit?)"]);
+		const active = new Set(["read", "mcp__docs__query", "mcp__web__fetch"]);
+		expect(toolsInUse(msgs, ["read"], tools, active)).toEqual(["mcp__docs__query(query, limit?)"]);
 		expect(signature({ name: "x" })).toBe("x()");
+	});
+
+	it("leaves out tools allowed through an allowlist pattern", () => {
+		const msgs = [
+			call("1", "mcp__docs__query", {}),
+			result("1", "mcp__docs__query", "ok"),
+			call("2", "mcp__web__fetch", {}),
+			result("2", "mcp__web__fetch", "ok"),
+		];
+		const active = new Set(["mcp__docs__query", "mcp__web__fetch"]);
+		expect(toolsInUse(msgs, ["mcp__docs__*"], [], active)).toEqual(["mcp__web__fetch()"]);
+	});
+
+	it("leaves out tools that have been unloaded", () => {
+		const msgs = [
+			call("1", "mcp__docs__query", {}),
+			result("1", "mcp__docs__query", "ok"),
+			call("2", "mcp__web__fetch", {}),
+			result("2", "mcp__web__fetch", "ok"),
+		];
+		expect(toolsInUse(msgs, [], [], new Set(["mcp__web__fetch"]))).toEqual(["mcp__web__fetch()"]);
+	});
+
+	it("lists at most 8 loaded tools, most recent first", () => {
+		const names = Array.from({ length: 10 }, (_, i) => `t${i}`);
+		const msgs = names.flatMap((n) => [call(n, n, {}), result(n, n, "ok")]);
+		const out = toolsInUse(msgs, [], [], new Set(names));
+		expect(out).toEqual(names.slice(2).reverse().map((n) => `${n}()`));
 	});
 
 	it("clips long transcripts keeping the start and most of the end", () => {

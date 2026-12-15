@@ -4,6 +4,7 @@
  * writes status, facts, changes and dead ends.
  */
 
+import { isAllowed } from "../tools/catalog.ts";
 import {
 	HANDOFF_TAG,
 	type Message,
@@ -55,13 +56,15 @@ export function signature(tool: ToolInfo): string {
 }
 
 /**
- * Tools outside the allowlist with at least one successful call, most recent first, as
- * signatures. Built by the harness so the model can keep using them after the handoff.
+ * Loaded tools outside the allowlist (matched by pattern) with at least one successful call,
+ * most recent first, as signatures. Unloaded tools are left out: the model cannot call them.
+ * Built by the harness so the model can keep using them after the handoff.
  */
 export function toolsInUse(
 	messages: readonly Message[],
-	allowed: ReadonlySet<string>,
+	allow: readonly string[],
 	tools: readonly ToolInfo[],
+	active: ReadonlySet<string>,
 	max = 8,
 ): string[] {
 	const ok = new Set(
@@ -72,7 +75,8 @@ export function toolsInUse(
 	for (let i = messages.length - 1; i >= 0 && names.length < max; i--) {
 		for (const c of toolCalls(messages[i] as Message).reverse()) {
 			const name = c.name ?? "";
-			if (!name || allowed.has(name) || names.includes(name) || !ok.has(c.id ?? "")) continue;
+			if (!name || !active.has(name) || isAllowed(name, allow) || names.includes(name) || !ok.has(c.id ?? ""))
+				continue;
 			names.push(name);
 			if (names.length >= max) break;
 		}
