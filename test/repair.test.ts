@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { closestTool, exampleFor, schemaHint, unknownToolHint } from "../src/repair/hints.ts";
+import { exampleFor, schemaHint, unknownToolHint } from "../src/repair/hints.ts";
 import { registerLoopGuard, registerRepair, stableKey } from "../src/repair/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -38,20 +38,19 @@ describe("tool hints", () => {
 		},
 	];
 
-	it("finds the tool the model meant", () => {
-		expect(closestTool("read_file", tools)?.name).toBe("read");
-		expect(closestTool("run_shell", tools)?.name).toBe("bash");
-		expect(closestTool("baash", tools)?.name).toBe("bash");
-		expect(closestTool("deploy", tools)).toBeUndefined();
-		expect(unknownToolHint("read_file", tools, ["read", "bash"])).toBe(
-			"There is no tool called read_file. Did you mean read? Call it as read(path, offset?).",
+	it("lists the tools that are on for a name that matches no tool", () => {
+		for (const name of ["read_file", "git", "sed", "rm", "baash", "deploy"])
+			expect(unknownToolHint(name, tools, ["read", "bash"])).toBe(
+				`There is no tool called ${name}. Use one of: read, bash.`,
+			);
+	});
+
+	it("says a tool is off only for its exact name", () => {
+		expect(unknownToolHint("mcp__docs__query", tools, ["read", "bash"])).toBe(
+			"There is no tool called mcp__docs__query. It exists but is off: find it with tool_search and load it, then call mcp__docs__query(q).",
 		);
-		expect(unknownToolHint("mcp__docs__querry", tools, ["read", "bash"])).toContain(
-			"It is off: load it with tool_search first, then call mcp__docs__query(q).",
-		);
-		expect(unknownToolHint("deploy", tools, ["read", "bash"])).toBe(
-			"There is no tool called deploy. Use one of: read, bash.",
-		);
+		expect(unknownToolHint("mcp__docs__querry", tools, ["read", "bash"])).not.toContain("tool_search");
+		expect(unknownToolHint("MCP__docs__query", tools, ["read", "bash"])).not.toContain("tool_search");
 	});
 
 	it("gives an example call from the schema", () => {
@@ -138,9 +137,8 @@ describe("repair hooks", () => {
 		const r1 = (await h?.(msg("Tool read_file not found"), {})) as {
 			message: { content: { text: string }[] };
 		};
-		expect(r1.message.content.at(-1)?.text).toBe(
-			"There is no tool called read_file. Did you mean read? Call it as read(path).",
-		);
+		expect(r1.message.content.at(-1)?.text).toMatch(/^There is no tool called read_file\. Use one of: /);
+		expect(r1.message.content.at(-1)?.text).not.toMatch(/did you mean/i);
 		const r2 = (await h?.(msg('Validation failed for tool "read":\n  - path: must be string'), {})) as {
 			message: { content: { text: string }[] };
 		};
