@@ -316,7 +316,7 @@ Two benchmarks compare stock pi with featherweight:
 - **The task set** (`bench/run.ts`): 11 real tasks, each with a check that can run unattended. Add a task every time the harness fails in daily use.
 - **SWE-bench Verified Mini** (`bench/swe.ts`), run in Docker. It produced the findings that reshaped the Anchor and Masking.
 
-Not built: each benchmark result recording the settings it ran with, and a runner option to sweep one setting across several values (for example the turns Masking protects at 0, 3 and 10). You choose the value from the results; nothing is written back automatically.
+Each benchmark result records the featherweight settings it ran with: the defaults with the settings file's changes on top (the defaults alone when there is no file), or that featherweight was not loaded for the stock arm. Not built: a runner option to sweep one setting across several values (for example the turns Masking protects at 0, 3 and 10). You choose the value from the results; nothing is written back automatically.
 
 ## What lives outside pi
 
