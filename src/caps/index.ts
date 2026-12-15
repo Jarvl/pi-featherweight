@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
+import { charsForTokens, type MakeCounter, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { type OutputStore, registerOutputs } from "../outputs/index.ts";
 import type { Settings } from "../settings.ts";
@@ -180,7 +180,8 @@ export function registerCaps(
 		const chars = files.reduce((n, f) => n + f.content.length, 0);
 		if (chars <= maxTokens) return undefined;
 		const result =
-			(await capContextFilesTokens(files, maxTokens, budget.count)) ?? capContextFiles(files, maxTokens);
+			(await capContextFilesTokens(files, maxTokens, budget.count)) ??
+			capContextFiles(files, charsForTokens(maxTokens)); // counting failed: estimate, as elsewhere outside the Cap
 		if (result.cut === 0) return undefined;
 		// Collections are mutable; pi rebuilds the prompt sections from them.
 		files.splice(0, files.length, ...result.files);
