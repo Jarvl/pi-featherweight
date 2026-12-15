@@ -26,6 +26,8 @@ export interface SessionSummary {
 	totalOut: number;
 	tools: { name: string; calls: number; failures: number; avgOutChars: number }[];
 	compactions: number;
+	/** Malformed tool calls: a tool that does not exist, and arguments the tool rejects. */
+	malformed: { unknownTool: number; badArguments: number };
 	/** The latest declared tool set, largest schema first. */
 	toolset?: { name: string; tokens: number }[];
 	searches: number;
@@ -111,6 +113,10 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 				avgOutChars: Math.round(avg(rs.map((r) => r.out_chars))),
 			}))
 			.sort((a, b) => b.calls - a.calls),
+		malformed: {
+			unknownTool: tools.filter((t) => t.malformed === "unknown_tool").length,
+			badArguments: tools.filter((t) => t.malformed === "bad_arguments").length,
+		},
 		compactions: sessionEvents.filter((e) => e.kind === "compaction").length,
 		toolset: toolsets
 			.at(-1)
@@ -171,6 +177,11 @@ export function formatSummary(s: SessionSummary): string {
 			const fail = t.failures ? `, ${t.failures} failed` : "";
 			lines.push(`  ${t.name}: ${t.calls} calls${fail}, avg output ${t.avgOutChars} chars`);
 		}
+	}
+	if (s.malformed.unknownTool + s.malformed.badArguments > 0) {
+		lines.push(
+			`Malformed tool calls: ${s.malformed.unknownTool} unknown tool, ${s.malformed.badArguments} bad arguments`,
+		);
 	}
 	if (s.toolset?.length) {
 		const total = s.toolset.reduce((n, t) => n + t.tokens, 0);

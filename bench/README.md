@@ -38,7 +38,7 @@ Results are appended to `--out`, one JSON line per run. Each line has a `setting
 
 ## What it measures
 
-Per run: pass/fail and why, wall time, model calls, total and peak prompt tokens, output tokens, cache hit rate, prompt processing speed, generation speed, tool calls and tool errors, compactions, and the files changed.
+Per run: pass/fail and why, wall time, model calls, total and peak prompt tokens, output tokens, cache hit rate, prompt processing speed, generation speed, tool calls, tool errors, how many of those were malformed calls (an unknown tool, or arguments the tool rejected), compactions, and the files changed.
 
 Speed is measured the same way for every model and server, from when pi's JSON events arrive:
 

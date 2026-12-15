@@ -9,6 +9,7 @@ import type { EventBus, FeatureRecord } from "../events.ts";
 import type { Settings } from "../settings.ts";
 import { schemaTokens } from "../tools/catalog.ts";
 import { TelemetryLog } from "./log.ts";
+import { malformedKind } from "./malformed.ts";
 import {
 	type ExactSlot,
 	estimateTokens,
@@ -212,6 +213,7 @@ export function registerTelemetry(
 			ms: event.durationMs,
 			out_chars: resultChars(event.result),
 			loaded: loadedTools(event.result),
+			malformed: event.isError ? malformedKind(event.result) : undefined,
 		});
 	});
 

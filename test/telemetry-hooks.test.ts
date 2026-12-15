@@ -191,6 +191,58 @@ describe("telemetry hooks", () => {
 		expect(of("declared", "session")).not.toHaveProperty("detail.window_default");
 	});
 
+	it("records unknown tools and bad arguments by kind, and not ordinary failures", async () => {
+		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir } });
+		const pi = fakePi();
+		registerTelemetry(pi.api, settings);
+		const notes: string[] = [];
+		const ctx = {
+			model: { id: "m", contextWindow: 32768 },
+			sessionManager: { getSessionId: () => "sess-m" },
+			hasUI: true,
+			ui: { notify: (m: string) => notes.push(m) },
+		};
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		const end = (toolName: string, text: string) =>
+			pi.emit(
+				"tool_execution_end",
+				{ toolName, isError: true, durationMs: 1, result: { content: [{ type: "text", text }] } },
+				ctx,
+			);
+		await pi.emit(
+			"message_end",
+			{
+				message: {
+					role: "assistant",
+					model: "m",
+					usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 1 },
+				},
+			},
+			ctx,
+		);
+		await end("read_file", "Tool read_file not found");
+		await end(
+			"read",
+			'Validation failed for tool "read":\n  - path: must be string\n\nReceived arguments:\n{}',
+		);
+		await end("edit", 'Invalid arguments for tool "edit": Unexpected end of JSON input');
+		await end("read", "ENOENT: no such file or directory, open 'x.ts'");
+		await end("bash", "Tool bash not found in the output of the command");
+		// /fw-stats waits for the writes, so the records are all on disk after it.
+		await pi.commands.get("fw-stats")?.handler("", ctx);
+
+		const tools = (await new TelemetryLog(dir).readRecent(1)).filter((r) => r.ev === "tool");
+		expect(tools.map((r) => (r.ev === "tool" ? [r.tool, r.ok, r.malformed] : []))).toEqual([
+			["read_file", false, "unknown_tool"],
+			["read", false, "bad_arguments"],
+			["edit", false, "bad_arguments"],
+			["read", false, undefined],
+			["bash", false, undefined],
+		]);
+
+		expect(notes.at(-1)).toContain("Malformed tool calls: 1 unknown tool, 2 bad arguments");
+	});
+
 	it("registers no hooks when disabled, but keeps the stats command", () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, { telemetry: { dir, enabled: false } });
 		const pi = fakePi();

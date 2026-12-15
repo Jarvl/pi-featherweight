@@ -69,6 +69,25 @@ describe("benchmark stream parsing", () => {
 		expect(m.answer).toBe("The answer is 42.");
 	});
 
+	it("counts malformed tool calls by kind, apart from ordinary tool errors", () => {
+		const end = (toolName: string, text: string) => ({
+			t: 1,
+			event: {
+				type: "tool_execution_end",
+				toolName,
+				isError: true,
+				result: { content: [{ type: "text", text }] },
+			},
+		});
+		const m = parseStream([
+			end("nope", "Tool nope not found"),
+			end("nope", "Tool nope not found"),
+			end("read", 'Validation failed for tool "read":\n  - path: required'),
+			end("read", "ENOENT: no such file or directory"),
+		]);
+		expect(m).toMatchObject({ toolCalls: 4, toolErrors: 4, unknownTools: 2, badArguments: 1 });
+	});
+
 	it("totals tokens, cache hits and speeds the same way for every model", () => {
 		const t = totals(parseStream(events).calls);
 		expect(t).toMatchObject({ calls: 2, promptTotal: 4500, promptPeak: 2500, outputTotal: 150 });
@@ -156,6 +175,15 @@ describe("benchmark report", () => {
 		expect(md).toContain("35.0 (30.0-40.0)");
 		expect(md).toContain("| r (remote) | stock | t | 1/1 |");
 		expect(md).toContain("not comparable with local models");
+	});
+
+	it("shows the malformed counts per model and setup", () => {
+		const md = summarize([
+			result({ unknownTools: 3, badArguments: 2 }),
+			result({ run: 2, unknownTools: 1, badArguments: 0 }),
+		]);
+		expect(md).toContain("| unknown tool | bad arguments |");
+		expect(md).toContain("| 2 (1-3) | 1 (0-2) |");
 	});
 
 	it("measures overlap with the other lane and notes it for local runs", () => {
