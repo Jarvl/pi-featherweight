@@ -47,7 +47,7 @@ describe("feature facts", () => {
 		bus.emit("unload", { tools: ["mcp__docs__query"] });
 		bus.emit("cap", { tool: "bash", from: 5000, to: 1200, counted: true });
 		bus.emit("handoff", { reason: "threshold", note: 3000, before: 48000, model: true });
-		bus.emit("repair", { kind: "edit_hint", tool: "edit" });
+		bus.emit("repair", { kind: "tool_hint", tool: "edit" });
 		bus.emit("gate", { result: "fail", check: "npm test", round: 1, ms: 2000 });
 
 		await pi.commands.get("fw-stats")?.handler("", ctx);
@@ -59,7 +59,7 @@ describe("feature facts", () => {
 			{ ...stamp, ev: "unload", tools: ["mcp__docs__query"] },
 			{ ...stamp, ev: "cap", tool: "bash", from: 5000, to: 1200, counted: true },
 			{ ...stamp, ev: "handoff", reason: "threshold", note: 3000, before: 48000, model: true },
-			{ ...stamp, ev: "repair", kind: "edit_hint", tool: "edit" },
+			{ ...stamp, ev: "repair", kind: "tool_hint", tool: "edit" },
 			{ ...stamp, ev: "gate", result: "fail", check: "npm test", round: 1, ms: 2000 },
 		]);
 
@@ -68,7 +68,7 @@ describe("feature facts", () => {
 		expect(text).toContain("Unloaded when idle: mcp__docs__query");
 		expect(text).toContain("Capped outputs: 1, about 3800 tokens kept out of context (counted by llama.cpp)");
 		expect(text).toContain("Handoffs: 1, notes avg 3000 tokens, replacing avg 48000 tokens of context");
-		expect(text).toContain("Repairs: 1 edit-not-found hints");
+		expect(text).toContain("Repairs: 1 wrong-tool hints");
 		expect(text).toContain("Completion checks: 0 passed, 1 failures sent back, 2 s running checks");
 	});
 });

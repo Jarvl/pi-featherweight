@@ -4,15 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { editsOf, notFoundHint } from "../src/repair/edits.ts";
-import {
-	closestTool,
-	exampleFor,
-	noChangeHint,
-	schemaHint,
-	similarPaths,
-	unknownToolHint,
-} from "../src/repair/hints.ts";
+import { closestTool, exampleFor, schemaHint, unknownToolHint } from "../src/repair/hints.ts";
 import { registerLoopGuard, registerRepair, stableKey } from "../src/repair/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
@@ -24,38 +16,6 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
-});
-
-describe("edit shapes", () => {
-	it("reads both edit shapes", () => {
-		expect(editsOf({ edits: [{ oldText: "a", newText: "b" }] })).toEqual([{ oldText: "a", newText: "b" }]);
-		expect(editsOf({ edits: '[{"oldText":"a","newText":"b"}]' })).toHaveLength(1);
-		expect(editsOf({ oldText: "a", newText: "b" })).toHaveLength(1);
-	});
-});
-
-describe("edit not found", () => {
-	it("shows the real lines where the old text's first line is, without line numbers", () => {
-		const file = "one\n  const x = 1;\n  const y = 2;\nfour\n";
-		const hint = notFoundHint(file, "const x = 1;\nconst y = 3;");
-		expect(hint).toContain(
-			"Lines 1-5, exactly as they are in the file:\n```\none\n  const x = 1;\n  const y = 2;\nfour\n\n```",
-		);
-		expect(notFoundHint(file, "missing line")).toContain("is not in the file either");
-		expect(
-			hint.startsWith(
-				"Your oldText differs from the file at line 3, from character 11 of the trimmed line:\nfile:    const y = 2;\noldText: const y = 3;",
-			),
-		).toBe(true);
-	});
-
-	it("names a one-character slip the model keeps repeating", () => {
-		const file = 'const a = 1;\nconst MARK = { done: "[x]", doing: "[>]", todo: "[ ]" };\n';
-		const hint = notFoundHint(file, 'const a = 1;\nconst MARK = { done: "[x]", doing: "[>", todo: "[ ]" };');
-		expect(hint).toContain(
-			'differs from the file at line 2, from character 39 of the trimmed line:\nfile:    const MARK = { done: "[x]", doing: "[>]", todo: "[ ]" };\noldText: const MARK = { done: "[x]", doing: "[>", todo: "[ ]" };',
-		);
-	});
 });
 
 describe("tool hints", () => {
@@ -152,59 +112,21 @@ describe("repair hooks", () => {
 		return { pi, events, tool };
 	}
 
-	it("points a read of a missing path at files with that name", async () => {
+	it("returns a failed read or edit exactly as pi reports it", async () => {
 		const { tool, events } = setup();
-		mkdirSync(join(dir, "django", "db", "migrations"), { recursive: true });
-		mkdirSync(join(dir, "other"), { recursive: true });
-		writeFileSync(join(dir, "django", "db", "migrations", "serializer.py"), "x = 1\n");
-		writeFileSync(join(dir, "other", "serializer.py"), "y = 2\n");
-		const missing = join(dir, "db", "migrations", "serializer.py");
-		const r = await tool(
-			"read",
-			{ path: missing },
-			() => {},
-			`ENOENT: no such file or directory, access '${missing}'`,
-			true,
-		);
-		const hint = r?.content.at(-1)?.text ?? "";
-		expect(hint).toContain(
-			"doesn't exist. Files with that name: django/db/migrations/serializer.py, other/serializer.py",
-		);
-		expect(events.map((e) => e.kind)).toEqual(["path_hint"]);
-		expect(
-			await tool("read", { path: join(dir, "nope.py") }, () => {}, "ENOENT: no such file", true),
-		).toBeUndefined();
-	});
-
-	it("says where the new text already is when an edit changes nothing", async () => {
-		const { tool } = setup();
-		const file = join(dir, "a.py");
-		writeFileSync(file, "def f():\n    return compute(1)\n");
-		const edit = {
-			path: file,
-			edits: [{ oldText: "    return compute(1)", newText: "    return compute(1)" }],
-		};
-		const r = await tool(
-			"edit",
-			edit,
-			() => {},
-			`No changes made to ${file}. The replacement produced identical content.`,
-			true,
-		);
-		expect(r?.content.at(-1)?.text).toContain("already has your newText (its first line is at line 2)");
-	});
-
-	it("adds the real lines when an edit's text is not found", async () => {
-		const { tool } = setup();
-		writeFileSync(join(dir, "a.txt"), "alpha\n  beta gamma\ndelta\n");
-		const r = await tool(
-			"edit",
-			{ path: "a.txt", edits: [{ oldText: "beta gamma\ndelta!", newText: "x" }] },
-			() => {},
-			"Could not find the exact text in a.txt. The old text must match exactly including all whitespace and newlines.",
-			true,
-		);
-		expect(r?.content.at(-1)?.text).toContain("\n  beta gamma\n");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "src", "serializer.py"), "x = 1\n");
+		writeFileSync(join(dir, "a.py"), "def f():\n    return compute(1)\n");
+		const missing = join(dir, "serializer.py");
+		const enoent = `ENOENT: no such file or directory, access '${missing}'`;
+		expect(await tool("read", { path: missing }, () => {}, enoent, true)).toBeUndefined();
+		const notFound = "Could not find the exact text in a.py. The old text must match exactly.";
+		const missingText = { path: "a.py", edits: [{ oldText: "return compute(2)", newText: "x" }] };
+		expect(await tool("edit", missingText, () => {}, notFound, true)).toBeUndefined();
+		const same = { path: "a.py", edits: [{ oldText: "return compute(1)", newText: "return compute(1)" }] };
+		const noChange = "No changes made to a.py. The replacement produced identical content.";
+		expect(await tool("edit", same, () => {}, noChange, true)).toBeUndefined();
+		expect(events).toEqual([]);
 	});
 
 	it("adds hints to unknown-tool and validation errors", async () => {
@@ -227,20 +149,6 @@ describe("repair hooks", () => {
 		);
 		expect(await h?.(msg("some other error"), {})).toBeUndefined();
 		expect(events.map((e) => e.kind)).toEqual(["tool_hint", "schema_hint"]);
-	});
-});
-
-describe("path and no-change hints", () => {
-	it("prefers the match sharing the most trailing path parts", () => {
-		mkdirSync(join(dir, "a", "x"), { recursive: true });
-		mkdirSync(join(dir, "b", "y", "x"), { recursive: true });
-		writeFileSync(join(dir, "a", "x", "f.py"), "");
-		writeFileSync(join(dir, "b", "y", "x", "f.py"), "");
-		expect(similarPaths(dir, join(dir, "y", "x", "f.py"))).toEqual(["b/y/x/f.py", "a/x/f.py"]);
-	});
-
-	it("falls back to saying nothing changed", () => {
-		expect(noChangeHint("a\n", [{ oldText: "zz", newText: "zz" }])).toContain("nothing changed");
 	});
 });
 
@@ -315,7 +223,7 @@ describe("repair stats", () => {
 				"s",
 			),
 		);
-		expect(text).toContain("Repairs: 1 edit-not-found hints, 2 repeat_warn, 1 repeat_block");
+		expect(text).toContain("Repairs: 2 repeat_warn, 1 repeat_block, 1 edit_hint");
 	});
 
 	it("summarizes repairs and the loop guard", () => {
@@ -333,11 +241,11 @@ describe("repair stats", () => {
 		const rep = (kind: string) => ({ t, ev: "repair", session: "s", kind, tool: "edit" });
 		const text = formatSummary(
 			summarizeSession(
-				[call, rep("edit_hint"), rep("edit_hint"), rep("path_hint"), rep("loop_stop")] as never,
+				[call, rep("tool_hint"), rep("tool_hint"), rep("schema_hint"), rep("loop_stop")] as never,
 				"s",
 			),
 		);
-		expect(text).toContain("Repairs: 2 edit-not-found hints, 1 missing-path hints");
+		expect(text).toContain("Repairs: 2 wrong-tool hints, 1 argument hints");
 		expect(text).toContain("Loop guard: 1 runs stopped");
 	});
 });

@@ -49,7 +49,7 @@ describe("tool_call: the loop guard", () => {
 		// The third call is stopped before it runs, and the Prompt ends there.
 		expect(s.requests).toHaveLength(3);
 		expect(s.file("a.py")).toBe("def f():\n    if a:\n        pass\n");
-		expect(actions(await s.end())).toEqual(["repair:edit_hint", "repair:edit_hint", "repair:loop_stop"]);
+		expect(actions(await s.end())).toEqual(["repair:loop_stop"]);
 	});
 });
 

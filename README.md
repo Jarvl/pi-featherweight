@@ -51,7 +51,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
 | Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
-| Error hints and loop guard | Adds hints to failed tool calls, stops repeated ones | None (hook) |
+| Error hints and loop guard | Adds notes to pi's own tool errors, stops repeated calls | None (hook) |
 | Completion gate | Runs the checks in the repo's AGENTS.md before "done" | Failures only |
 | Telemetry | Logs tokens per slot, cache hits and speed per call | None (hook) |
 
@@ -215,7 +215,7 @@ Saved outputs (what caps, masking, the handoff and the completion gate keep on d
 <details>
 <summary><b>Error hints</b> &nbsp;<code>repair</code></summary>
 
-An `edit` or `write` runs exactly as pi runs it: featherweight does not change its arguments, undo it on disk, or add notes to its result. Failed calls get hints: when an edit's old text is not found, the file's real text where its first line appears, without line numbers; for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example; for a `read` of a path that doesn't exist, files with the same name in the repo; for an edit that changed nothing, where its new text already is in the file.
+An `edit` or `write` runs exactly as pi runs it: featherweight does not change its arguments, undo it on disk, or add notes to its result. A failed `read` or `edit` returns pi's own error and nothing more. Pi's own errors where no tool ran get a note: for an unknown tool name such as `read_file`, the tool it probably meant and its signature (or that it is off and needs `tool_search`); for arguments the schema rejects, the tool's signature and an example.
 
 When a reply is cut off at the output limit before it makes a tool call (usually a long stretch of thinking), pi would end the run with nothing done. Instead the model gets a short message to stop restating its reasoning and make its next tool call, up to `lengthRecovery` times per prompt (0 turns it off).
 

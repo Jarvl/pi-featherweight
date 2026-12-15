@@ -56,13 +56,7 @@ export interface FeatherweightEvents {
  */
 export type GateResult = "pass" | "fail" | "gave_up" | "plan" | "cannot_start" | "baseline" | "preexisting";
 
-export type RepairKind =
-	| "edit_hint"
-	| "tool_hint"
-	| "schema_hint"
-	| "loop_stop"
-	| "length_recovery"
-	| "path_hint";
+export type RepairKind = "tool_hint" | "schema_hint" | "loop_stop" | "length_recovery";
 
 export type FeatureEvent = keyof FeatherweightEvents;
 
