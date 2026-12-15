@@ -345,7 +345,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (earlier requests), the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (earlier requests), the late-Handoff warning
 2. Telemetry: the finer slot split, malformed tool calls by kind
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner

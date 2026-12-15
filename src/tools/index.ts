@@ -116,11 +116,12 @@ export function registerTools(
 		loaded.clear();
 		lastUsed.clear();
 		if (event.reason !== "startup" && event.reason !== "new") {
-			// Resume, fork and reload keep tools loaded earlier on this branch. Only codemode and
-			// deferred tools can be active without being loaded, so only those are carried over.
+			// Resume, fork and reload keep tools loaded earlier on this branch: pi restores the
+			// session's tools as active. Any active tool outside the Allowlist was Loaded, whether
+			// it came from an MCP server or an installed package.
 			const active = new Set(pi.getActiveTools());
 			for (const tool of pi.getAllTools()) {
-				if ((tool.exposure === "codemode" || tool.exposure === "deferred") && active.has(tool.name)) {
+				if (active.has(tool.name) && tool.exposure !== "hidden" && !isAllowed(tool.name, cfg.allow)) {
 					loaded.add(tool.name);
 				}
 			}
