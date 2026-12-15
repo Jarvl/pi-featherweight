@@ -74,7 +74,7 @@ pi-featherweight replaces pi's built-in `tool_search`, so turn the built-in one 
 
 ### Session stats
 
-Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, tools, turns, anchor), cache hit rate, prompt processing time, generation speed, tool usage, malformed tool calls by kind (a tool that does not exist, arguments the tool rejects), the declared tools with their schema sizes, catalog searches, masking batches, idle unloads, anchor size, capped outputs, and the 4-characters-per-token estimate against llama.cpp's real prompt count.
+Run `/fw-stats` inside pi to see a summary of the current session: model calls, tokens per prompt slot (system, skills, memory, tools, turns, handoff, anchor), cache hit rate, prompt processing time, generation speed, tool usage, malformed tool calls by kind (a tool that does not exist, arguments the tool rejects), the declared tools with their schema sizes, catalog searches, masking batches, idle unloads, anchor size, capped outputs, and the 4-characters-per-token estimate against llama.cpp's real prompt count.
 
 ## Settings
 
@@ -257,7 +257,7 @@ A small model can think for tens of thousands of tokens in one reply and run out
 <details>
 <summary><b>Telemetry</b> &nbsp;<code>telemetry</code></summary>
 
-Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine. The system and tools slots are counted exactly with llama.cpp's `/tokenize` each time the system prompt or tool set changes; the other slots split the rest of the reported prompt tokens by their share of characters. A tool call that pi rejects, because the tool does not exist or the arguments do not fit its schema, is logged with `malformed` set to `unknown_tool` or `bad_arguments`; an ordinary tool failure is not.
+Telemetry is written locally as one JSON line per model call, tool call or session event, in daily files under `~/.pi/featherweight/telemetry/`. Files older than `retentionDays` are deleted at session start. Nothing leaves your machine. The system, skills (the skill index), memory (project memory, from AGENTS.md) and tools slots are counted exactly with llama.cpp's `/tokenize` each time they change; the handoff slot (the Handoff note), turns and anchor split the rest of the reported prompt tokens by their share of characters. A tool call that pi rejects, because the tool does not exist or the arguments do not fit its schema, is logged with `malformed` set to `unknown_tool` or `bad_arguments`; an ordinary tool failure is not.
 
 </details>
 

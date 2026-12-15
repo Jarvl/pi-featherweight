@@ -11,12 +11,13 @@ import type {
 	ToolsetRecord,
 	UnloadRecord,
 } from "./log.ts";
+import { SLOT_NAMES, type SlotName } from "./slots.ts";
 
 export interface SessionSummary {
 	session: string;
 	calls: number;
 	/** Mean prompt tokens per call, split by slot. */
-	avgSlots: { system: number; tools: number; turns: number; anchor: number };
+	avgSlots: Record<SlotName, number>;
 	avgPrompt: number;
 	maxPrompt: number;
 	/** Share of prompt tokens served from the KV cache, 0..1. */
@@ -93,12 +94,9 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	return {
 		session,
 		calls: calls.length,
-		avgSlots: {
-			system: Math.round(avg(calls.map((c) => c.slots.system))),
-			tools: Math.round(avg(calls.map((c) => c.slots.tools))),
-			turns: Math.round(avg(calls.map((c) => c.slots.turns))),
-			anchor: Math.round(avg(calls.map((c) => c.slots.anchor ?? 0))),
-		},
+		avgSlots: Object.fromEntries(
+			SLOT_NAMES.map((n) => [n, Math.round(avg(calls.map((c) => c.slots[n] ?? 0)))]),
+		) as Record<SlotName, number>,
 		avgPrompt: Math.round(avg(calls.map((c) => c.prompt))),
 		maxPrompt: Math.max(0, ...calls.map((c) => c.prompt)),
 		cacheHitRate: promptTotal ? cachedTotal / promptTotal : 0,
@@ -162,7 +160,7 @@ export function formatSummary(s: SessionSummary): string {
 	const pct = (x: number) => `${Math.round(x * 100)}%`;
 	const lines = [
 		`Session ${s.session}: ${s.calls} model calls`,
-		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (system ${s.avgSlots.system}, tools ${s.avgSlots.tools}, turns ${s.avgSlots.turns}${s.avgSlots.anchor ? `, anchor ${s.avgSlots.anchor}` : ""})`,
+		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (${SLOT_NAMES.map((n) => `${n} ${s.avgSlots[n]}`).join(", ")})`,
 		`Cache hit rate: ${pct(s.cacheHitRate)}`,
 	];
 	if (s.avgPpMs !== undefined || s.avgTps !== undefined) {
