@@ -141,7 +141,7 @@ The model writes its parts with thinking off and no tools. If that call fails, t
 
 The next call starts from the stable prefix, the note, and the last assistant reply with its tool results. The latest request is not kept as a separate message; the note carries it, and the Anchor restates it at the end. The kept tool results are ones the model has not read yet, so they stay, cut to a shared 10% of the window.
 
-The note's Budget is 10% of the window. Today only the model's parts are trimmed to fit, so a long Plan or long file lists can squeeze them out entirely. Clipping the Plan and file lists first is not built.
+The note's Budget is 10% of the window. The Plan and the file lists are clipped first (the Plan to 20% of the Budget, each file list to 8%), and each says when it was clipped, so the model's parts keep a usable share. If the note is still over, the model's parts are trimmed.
 
 A loop guard stops the turn after 3 Handoffs without new user input. pi still keeps the full session in its JSONL file, so `/tree` can revisit anything.
 
@@ -348,7 +348,7 @@ To be removed:
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (clipping the Plan and file lists, earlier requests), the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
+1. Fixes to what exists: the Handoff note (earlier requests), the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
 2. Telemetry: the finer slot split, malformed tool calls by kind
 3. Masking the largest already-read results first (separate issue)
 4. The settings sweep in the benchmark runner

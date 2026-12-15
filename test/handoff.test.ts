@@ -248,6 +248,68 @@ describe("handoff hook", () => {
 		return { pi, compact, write, events, abort, ctx, fire };
 	}
 
+	const SECTIONS =
+		"Status and next step:\nfixing the build\n\nFacts established:\n- the error is in a.ts\n\nChanges made:\n- edited a.ts\n\nDead ends:\n- reinstalling";
+
+	function bigState(steps: number, files: number): Msg[] {
+		const msgs: Msg[] = [
+			user("Find why the build fails and fix it."),
+			call("p", "plan", {
+				steps: Array.from({ length: steps }, (_, i) => ({
+					text: `step ${i} ${"w".repeat(80)}`,
+					status: "todo",
+				})),
+			}),
+			result("p", "plan", "Plan saved"),
+		];
+		for (let i = 0; i < files; i++) {
+			msgs.push(call(`f${i}`, "read", { path: `src/some/deep/dir/file-number-${i}.ts` }));
+			msgs.push(result(`f${i}`, "read", "ok"));
+		}
+		return msgs;
+	}
+
+	it("keeps the model's parts and the budget under a Plan that fills the note", async () => {
+		const { compact } = setup(vi.fn(async (_req: WriteRequest) => ({ text: SECTIONS })));
+		const r = await compact({
+			preparation: {
+				messagesToSummarize: bigState(200, 300),
+				turnPrefixMessages: [],
+				firstKeptEntryId: "e5",
+				tokensBefore: 8000,
+				previousSummary: undefined,
+			},
+		});
+		const note = r?.compaction?.summary ?? "";
+		for (const part of [
+			"Status and next step:\nfixing the build",
+			"Facts established:\n- the error is in a.ts",
+			"Changes made:\n- edited a.ts",
+			"Dead ends:\n- reinstalling",
+		])
+			expect(note).toContain(part);
+		expect(note.length).toBeLessThanOrEqual(4000);
+		expect(note).toMatch(/Plan clipped: showing \d+ of 200 steps/);
+		expect(note).toMatch(/Files read: .*and \d+ more/);
+	});
+
+	it("leaves a note with a short Plan unchanged", () => {
+		const plan = [
+			{ text: "find it", status: "done" as const },
+			{ text: "fix it", status: "todo" as const },
+		];
+		const note = buildNote({
+			plan,
+			body: "b",
+			files: { read: ["a.ts"], changed: [] },
+			tools: [],
+			planChars: 1000,
+			fileChars: 1000,
+		});
+		expect(note).toBe(buildNote({ plan, body: "b", files: { read: ["a.ts"], changed: [] }, tools: [] }));
+		expect(note).not.toContain("clipped");
+	});
+
 	it("waits until the threshold, then writes a note and keeps only the last reply", async () => {
 		const { compact, write, events } = setup();
 		expect(await compact({ preparation: { ...preparationAt(7000) } })).toEqual({ cancel: true });
