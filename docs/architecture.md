@@ -47,7 +47,7 @@ Some Budgets are enforced by cutting. Others cover text the extension cannot cut
 | One tool result | 4.8K (15%) | The Cap. The note pointing to the rest is added on top, so a capped result can run 2 to 4% over | Cut in `tool_result` |
 | Response headroom | 4K | Thinking, then the tool call | pi and llama.cpp settings; the extension sets nothing |
 
-Telemetry splits each call's prompt tokens into system prompt, tool definitions, working turns and Anchor. Splitting out the skill index, project memory and the Handoff note, so every row above has its own number, is not built. A budget alarm that warns when a measured slot passes its target is not built.
+Telemetry splits each call's prompt tokens into system prompt, skill index, project memory, tool definitions, working turns, Handoff note and Anchor, so every row above has its own number. A slot with nothing in it (no skills, no AGENTS.md, no Handoff yet) reports zero. A budget alarm that warns when a measured slot passes its target is not built.
 
 These numbers are starting points; the first build step measures real overhead so the Budgets can be set from data.
 
@@ -117,17 +117,17 @@ Command output and other results have their full text kept as a Saved output; a 
 
 Each result is capped on its own. There is no combined limit across results; see the known gap under Masking.
 
-If counting fails, the Cap falls back to an estimate. Today that is 4 characters per token, which digit-heavy output can exceed several times over. The design is 1 character per token, which can never overshoot. **Not built.**
+If counting fails, the Cap falls back to an estimate. That is 1 character per token, which can never overshoot (at 4, digit-heavy output could exceed its Budget several times over). The Fill estimate and the Anchor stay at 4.
 
-A whole-file read over the Cap is replaced today by a file map: an outline plus the first lines, steering the model to grep. That rewrites a Built-in tool's result into something else. **To be removed.**
+A whole-file read over the Cap is capped like any other read: it keeps its head and points back to the file at the next offset. ADR 0004 explains why there is no file map.
 
 ### Handoff
 
-Compaction is a Handoff, not a summary of everything. pi decides when to ask: at the window minus its `compaction.reserveTokens` setting (16,384 by default). The extension cannot make pi ask earlier; it cancels any ask below 75% of the window. So the Handoff lands at 75% for windows up to 64K. Above that, with pi's default, it lands later (87.5% at 128K) unless `reserveTokens` is set to a quarter of the window. A warning at session start when pi's settings would make it land late is not built.
+Compaction is a Handoff, not a summary of everything. pi decides when to ask: at the window minus its `compaction.reserveTokens` setting (16,384 by default). The extension cannot make pi ask earlier; it cancels any ask below 75% of the window. So the Handoff lands at 75% for windows up to 64K. Above that, with pi's default, it lands later (87.5% at 128K) unless `reserveTokens` is set to a quarter of the window. At session start the extension warns when pi's settings would make it land late, naming `compaction.reserveTokens` and the value to use.
 
 The Handoff note has parts written by the harness, which it knows for certain, and parts written by the model:
 
-- The Task: the user's latest request as written (harness). Carrying earlier requests since the last Handoff forward as a short list, so a follow-up like "continue" does not become the whole Task, is not built.
+- The Task: the user's latest request as written, under a short clipped list of the earlier requests since the last Handoff and the Task from the previous note, so a follow-up like "continue" does not become the whole Task (harness). The list takes what the latest request leaves of the Task's share of the note's Budget; the newest earlier requests are kept and older ones are counted.
 - The Plan, with every step's state (harness)
 - Current status and the next step (model)
 - Facts established, with file paths and line numbers (model)
@@ -141,7 +141,7 @@ The model writes its parts with thinking off and no tools. If that call fails, t
 
 The next call starts from the stable prefix, the note, and the last assistant reply with its tool results. The latest request is not kept as a separate message; the note carries it, and the Anchor restates it at the end. The kept tool results are ones the model has not read yet, so they stay, cut to a shared 10% of the window.
 
-The note's Budget is 10% of the window. Today only the model's parts are trimmed to fit, so a long Plan or long file lists can squeeze them out entirely. Clipping the Plan and file lists first is not built.
+The note's Budget is 10% of the window. The Plan and the file lists are clipped first (the Plan to 20% of the Budget, each file list to 8%), and each says when it was clipped, so the model's parts keep a usable share. The Plan is clipped by leaving out done steps (with a count), then shortening step text; a step not done is never dropped, because the Plan of record is read back from the note, even if that leaves the Plan over its share. If the note is still over, the model's parts are trimmed.
 
 A loop guard stops the turn after 3 Handoffs without new user input. pi still keeps the full session in its JSONL file, so `/tree` can revisit anything.
 
@@ -173,7 +173,7 @@ The Prompt ends when the checks pass. It also ends without a pass in these cases
 - When the user has queued messages; those come first.
 - When the user presses Escape, which also stops a running check.
 
-A check that cannot start (the command is not found) is sent to the model as its own kind of Send-back, counted against the limit and never treated as a Pre-existing failure, so the model can set the check up. **Not built:** today the gate warns the user and switches itself off for the session.
+A check that cannot start (the command is not found) is sent to the model as its own kind of Send-back, counted against the limit and never treated as a Pre-existing failure, so the model can set the check up.
 
 The gate also reminds the model once per Prompt about unfinished Plan steps, when the Plan was written during that Prompt.
 
@@ -201,20 +201,12 @@ The tool set belongs to one session. Each session starts from the Allowlist, whi
 
 The extension never changes what a Built-in tool is given, what it does on disk or what it returns. It may choose which tools are offered, stop a run, and shape what is sent to the model in the Request. It may also replace a Built-in tool outright with an Own tool, as `tool_search` does. The reasons are in ADR 0004.
 
-Two exceptions and allowances:
+Two narrow allowances:
 
 - **The Cap** cuts an oversized result (see Context lifecycle).
-- **Two notes on pi's own errors**, where no tool ran. When a call fails validation, the note shows the correct argument shape for the tool the model named. When the model names a tool that exists but is off, the note says so and points to `tool_search`. Neither ever points at a tool the model did not name.
+- **Two notes on pi's own errors**, where no tool ran. When a call fails validation, the note shows the correct argument shape for the tool the model named. When the model names a tool that exists but is off, the note says so and points to `tool_search`. When the name matches no tool, the note lists the tools that are on. None ever points at a tool the model did not name.
 
 Better versions of read, search and edit (numbered chunks, names-only search results, an edit that checks syntax) would be built as Own tools. That is out of scope for now.
-
-**To be removed**, all of which alter a Built-in tool:
-
-- rewriting `edit` arguments to fix indentation
-- the syntax check that undoes an `edit` or `write` on disk
-- the duplicate-line warning added to `edit` results
-- the hints added to failed `read` and `edit` results
-- "did you mean" suggestions on an unknown tool name, which guess from a table of aliases and from spelling and can point at the wrong tool
 
 ### Loop guards
 
@@ -262,7 +254,7 @@ Within a session, three things keep a recently used tool usable without searchin
 
 - **Calls survive Masking.** Masking keeps the model's own calls and replaces only the results.
 - **Search results are never masked**, so the signature stays in context.
-- **The Handoff note carries a "Tools in use" list.** The harness builds it from the Transcript: tools not on the Allowlist with at least one successful call since the last Handoff, most recent first, at most 8. Two fixes are not built: the list should match the Allowlist by pattern, and it should leave out tools that have since been Unloaded.
+- **The Handoff note carries a "Tools in use" list.** The harness builds it from the Transcript: Loaded tools not on the Allowlist (matched by pattern) with at least one successful call since the last Handoff, most recent first, at most 8. Unloaded tools are left out, since the model cannot call them.
 
 Promote and Demote change the Allowlist itself, across sessions. **Not built.** Telemetry would propose each change at the end of a session and you would approve it, because it changes the stable prefix. It needs counts across sessions, which Telemetry does not keep yet.
 
@@ -308,7 +300,7 @@ Every module ships with a switch and gets judged against a baseline. The Telemet
 | Prompt processing time and cached tokens | llama.cpp response timings | Confirms the prefix is being reused |
 | Generation tokens per second | llama.cpp response timings | Speed you actually feel |
 | Handoffs per task | `session_compact` | Too many means Budgets are too loose or the window is too small |
-| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments. Not built | Main failure mode of small models |
+| Malformed tool calls, by kind | `tool_execution_end`; pi skips `tool_call` for an unknown tool or bad arguments | Main failure mode of small models |
 | Task pass or fail | Benchmarks | The only metric that says it got better |
 
 Two benchmarks compare stock pi with featherweight:
@@ -316,7 +308,7 @@ Two benchmarks compare stock pi with featherweight:
 - **The task set** (`bench/run.ts`): 11 real tasks, each with a check that can run unattended. Add a task every time the harness fails in daily use.
 - **SWE-bench Verified Mini** (`bench/swe.ts`), run in Docker. It produced the findings that reshaped the Anchor and Masking.
 
-Not built: each benchmark result recording the settings it ran with, and a runner option to sweep one setting across several values (for example the turns Masking protects at 0, 3 and 10). You choose the value from the results; nothing is written back automatically.
+Each benchmark result records the featherweight settings it ran with: the defaults with the settings file's changes on top (the defaults alone when there is no file), or that featherweight was not loaded for the stock arm. Not built: a runner option to sweep one setting across several values (for example the turns Masking protects at 0, 3 and 10). You choose the value from the results; nothing is written back automatically.
 
 ## What lives outside pi
 
@@ -342,23 +334,19 @@ Built:
 
 To be removed:
 
-- The changes to Built-in tools listed under "Built-in tools are left alone"
-- The file map
 - The "every N turns" Masking trigger
 - Cut-off reply recovery, once the thinking budget is on
 
 Not built, in rough order:
 
-1. Fixes to what exists: the Handoff note (Tools in use, clipping the Plan and file lists, earlier requests), a check that cannot start going to the model, the 1-character Cap fallback, the late-Handoff warning, restoring Loaded community tools on resume
-2. Telemetry: the finer slot split, malformed tool calls by kind, benchmark results recording their settings
-3. Masking the largest already-read results first (separate issue)
-4. The settings sweep in the benchmark runner
-5. The system prompt rewritten into at most 12 small-model rules
-6. The budget alarm
-7. Skills for common CLIs
-8. Promote and Demote
-9. Side-model jobs, `/big`, `/think` and the lessons file
-10. Narrowing Completion checks to the files that changed
+1. Masking the largest already-read results first (separate issue)
+2. The settings sweep in the benchmark runner
+3. The system prompt rewritten into at most 12 small-model rules
+4. The budget alarm
+5. Skills for common CLIs
+6. Promote and Demote
+7. Side-model jobs, `/big`, `/think` and the lessons file
+8. Narrowing Completion checks to the files that changed
 
 A baseline of stock pi at 64K and 32K on the task set, with thinking off and on, has tooling but no recorded results yet.
 

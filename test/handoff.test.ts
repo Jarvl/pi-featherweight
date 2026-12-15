@@ -88,8 +88,42 @@ describe("note parts", () => {
 				parameters: { properties: { query: {}, limit: {} }, required: ["query"] },
 			},
 		];
-		expect(toolsInUse(msgs, new Set(["read"]), tools)).toEqual(["mcp__docs__query(query, limit?)"]);
+		const active = new Set(["read", "mcp__docs__query", "mcp__web__fetch"]);
+		expect(toolsInUse(msgs, ["read"], tools, active)).toEqual(["mcp__docs__query(query, limit?)"]);
 		expect(signature({ name: "x" })).toBe("x()");
+	});
+
+	it("leaves out tools allowed through an allowlist pattern", () => {
+		const msgs = [
+			call("1", "mcp__docs__query", {}),
+			result("1", "mcp__docs__query", "ok"),
+			call("2", "mcp__web__fetch", {}),
+			result("2", "mcp__web__fetch", "ok"),
+		];
+		const active = new Set(["mcp__docs__query", "mcp__web__fetch"]);
+		expect(toolsInUse(msgs, ["mcp__docs__*"], [], active)).toEqual(["mcp__web__fetch()"]);
+	});
+
+	it("leaves out tools that have been unloaded", () => {
+		const msgs = [
+			call("1", "mcp__docs__query", {}),
+			result("1", "mcp__docs__query", "ok"),
+			call("2", "mcp__web__fetch", {}),
+			result("2", "mcp__web__fetch", "ok"),
+		];
+		expect(toolsInUse(msgs, [], [], new Set(["mcp__web__fetch"]))).toEqual(["mcp__web__fetch()"]);
+	});
+
+	it("lists at most 8 loaded tools, most recent first", () => {
+		const names = Array.from({ length: 10 }, (_, i) => `t${i}`);
+		const msgs = names.flatMap((n) => [call(n, n, {}), result(n, n, "ok")]);
+		const out = toolsInUse(msgs, [], [], new Set(names));
+		expect(out).toEqual(
+			names
+				.slice(2)
+				.reverse()
+				.map((n) => `${n}()`),
+		);
 	});
 
 	it("clips long transcripts keeping the start and most of the end", () => {
@@ -213,6 +247,89 @@ describe("handoff hook", () => {
 		const fire = (name: string) => pi.emit(name, {}, ctx);
 		return { pi, compact, write, events, abort, ctx, fire };
 	}
+
+	const SECTIONS =
+		"Status and next step:\nfixing the build\n\nFacts established:\n- the error is in a.ts\n\nChanges made:\n- edited a.ts\n\nDead ends:\n- reinstalling";
+
+	function bigState(steps: number, files: number, notDone = 20): Msg[] {
+		const msgs: Msg[] = [
+			user("Find why the build fails and fix it."),
+			call("p", "plan", {
+				steps: Array.from({ length: steps }, (_, i) => ({
+					text: `step ${i} ${"w".repeat(80)}`,
+					status: i >= steps - notDone ? (i === steps - notDone ? "doing" : "todo") : "done",
+				})),
+			}),
+			result("p", "plan", "Plan saved"),
+		];
+		for (let i = 0; i < files; i++) {
+			msgs.push(call(`f${i}`, "read", { path: `src/some/deep/dir/file-number-${i}.ts` }));
+			msgs.push(result(`f${i}`, "read", "ok"));
+		}
+		return msgs;
+	}
+
+	it("keeps the model's parts and the budget under a Plan that fills the note", async () => {
+		const { compact } = setup(vi.fn(async (_req: WriteRequest) => ({ text: SECTIONS })));
+		const r = await compact({
+			preparation: {
+				messagesToSummarize: bigState(200, 300),
+				turnPrefixMessages: [],
+				firstKeptEntryId: "e5",
+				tokensBefore: 8000,
+				previousSummary: undefined,
+			},
+		});
+		const note = r?.compaction?.summary ?? "";
+		for (const part of [
+			"Status and next step:\nfixing the build",
+			"Facts established:\n- the error is in a.ts",
+			"Changes made:\n- edited a.ts",
+			"Dead ends:\n- reinstalling",
+		])
+			expect(note).toContain(part);
+		expect(note.length).toBeLessThanOrEqual(4000);
+		expect(note).toMatch(/Plan clipped: 180 done steps left out/);
+		expect(note).toMatch(/Files read: .*and \d+ more/);
+	});
+
+	it("keeps every step that is not done in the Plan across two handoffs", async () => {
+		const { compact } = setup(vi.fn(async (_req: WriteRequest) => ({ text: SECTIONS })));
+		const prep = (msgs: Msg[], previousSummary?: string) => ({
+			preparation: {
+				messagesToSummarize: msgs,
+				turnPrefixMessages: [],
+				firstKeptEntryId: "e5",
+				tokensBefore: 8000,
+				previousSummary,
+			},
+		});
+		const first = (await compact(prep(bigState(200, 10, 30))))?.compaction?.summary ?? "";
+		const second =
+			(await compact(prep([{ role: "user", content: "and then?" } as Msg], first)))?.compaction?.summary ??
+			"";
+		const plan = notePlan(second) ?? [];
+		expect(plan.filter((s) => s.status !== "done")).toHaveLength(30);
+		for (let i = 170; i < 200; i++) expect(plan.some((s) => s.text.startsWith(`step ${i} `))).toBe(true);
+		expect(second).toMatch(/Plan clipped/);
+	});
+
+	it("leaves a note with a short Plan unchanged", () => {
+		const plan = [
+			{ text: "find it", status: "done" as const },
+			{ text: "fix it", status: "todo" as const },
+		];
+		const note = buildNote({
+			plan,
+			body: "b",
+			files: { read: ["a.ts"], changed: [] },
+			tools: [],
+			planChars: 1000,
+			fileChars: 1000,
+		});
+		expect(note).toBe(buildNote({ plan, body: "b", files: { read: ["a.ts"], changed: [] }, tools: [] }));
+		expect(note).not.toContain("clipped");
+	});
 
 	it("waits until the threshold, then writes a note and keeps only the last reply", async () => {
 		const { compact, write, events } = setup();
@@ -378,6 +495,84 @@ describe("handoff hook", () => {
 		const pi = fakePi();
 		registerHandoff(pi.api, mergeSettings(DEFAULT_SETTINGS, { handoff: { enabled: false } }));
 		expect(pi.handlers.size).toBe(0);
+	});
+});
+
+describe("earlier requests in the note", () => {
+	const reply = (text: string): Msg => ({ role: "assistant", content: [{ type: "text", text }] });
+
+	async function handoff(msgs: Msg[], previousSummary?: string) {
+		const pi = fakePi();
+		const write = vi.fn(async () => ({ text: "Status and next step:\nkeep going" }));
+		registerHandoff(pi.api, DEFAULT_SETTINGS, undefined, { write, counter: () => async () => undefined });
+		const entries = msgs.map((m, i) => ({ id: `e${i}`, type: "message", message: m }));
+		const [h] = pi.handlers.get("session_before_compact") ?? [];
+		const r = (await h?.(
+			{
+				reason: "manual",
+				signal: new AbortController().signal,
+				branchEntries: entries,
+				preparation: {
+					messagesToSummarize: msgs,
+					turnPrefixMessages: [],
+					firstKeptEntryId: `e${msgs.length - 1}`,
+					tokensBefore: 9000,
+					previousSummary,
+				},
+			},
+			{
+				model: { id: "m", contextWindow: 10000 },
+				hasUI: false,
+				abort: vi.fn(),
+				sessionManager: { getSessionId: () => "s" },
+			},
+		)) as { compaction: { summary: string } };
+		return r.compaction.summary;
+	}
+
+	const taskSection = (note: string) => /Task \([\s\S]*?(?=\n\nStatus and next step)/.exec(note)?.[0] ?? "";
+
+	it("shows both requests after two prompts, the latest last and as written", async () => {
+		const note = await handoff([
+			user("Fix the login bug on Safari."),
+			reply("Looking."),
+			user("continue"),
+			reply("Still looking."),
+		]);
+		expect(noteTask(note)).toBe("continue");
+		const section = taskSection(note);
+		expect(section).toContain("- Fix the login bug on Safari.");
+		expect(section.indexOf("Fix the login bug")).toBeLessThan(section.indexOf("<task>\ncontinue\n</task>"));
+	});
+
+	it("still carries the first note's Task after a second handoff", async () => {
+		const first = await handoff([user("Fix the login bug."), reply("ok"), user("yes, do that"), reply("ok")]);
+		const second = await handoff([reply("working")], first);
+		expect(noteTask(second)).toBe("yes, do that");
+		expect(second).toContain("- Fix the login bug.");
+
+		const third = await handoff([user("now add tests"), reply("ok")], second);
+		expect(noteTask(third)).toBe("now add tests");
+		expect(third).toContain("- Fix the login bug.\n- yes, do that");
+	});
+
+	it("keeps the Task section within its share of the note", async () => {
+		const msgs: Msg[] = [];
+		for (let i = 0; i < 30; i++) msgs.push(user(`request ${i} ${"w".repeat(300)}`), reply("ok"));
+		msgs.push(user("the latest request"), reply("ok"));
+		const note = await handoff(msgs);
+		// 30% of a 10% note of a 10,000-token window, at 4 characters per token.
+		expect(taskSection(note).length).toBeLessThanOrEqual(1200);
+		expect(noteTask(note)).toBe("the latest request");
+		expect(note).toContain("request 29 ");
+		expect(note).not.toContain("request 0 ");
+		expect(note).toMatch(/\d+ older requests? left out/);
+	});
+
+	it("leaves a single-prompt note as it was", async () => {
+		const note = await handoff([user("Fix it."), reply("ok")]);
+		expect(note).toContain("Task (the user's latest request, as written):\n<task>\nFix it.\n</task>");
+		expect(note).not.toContain("<earlier>");
 	});
 });
 

@@ -9,6 +9,8 @@ import {
 	convertToLlm,
 	type ExtensionAPI,
 	type ExtensionContext,
+	getAgentDir,
+	SettingsManager,
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
 import { clip } from "../anchor/anchor.ts";
@@ -19,6 +21,7 @@ import type { Settings } from "../settings.ts";
 import {
 	currentPlan,
 	currentTask,
+	earlierRequests,
 	isHandoffNote,
 	type Message,
 	noteTaskSection,
@@ -54,9 +57,25 @@ export interface HandoffOptions {
 	write?: (req: WriteRequest, ctx: ExtensionContext) => Promise<WriteResult>;
 	/** Builds the token counter for a model; tests replace it. */
 	counter?: MakeCounter;
+	/** pi's `compaction.reserveTokens` for the session's model; tests replace it. */
+	reserveTokens?: (ctx: ExtensionContext) => number | undefined;
+}
+
+/** Reads pi's own settings (global and project) for the reserve it compacts with. */
+function piReserveTokens(ctx: ExtensionContext): number | undefined {
+	try {
+		return SettingsManager.create(ctx.cwd, getAgentDir()).getCompactionReserveTokens(ctx.model);
+	} catch {
+		return undefined;
+	}
 }
 
 type Entry = { id: string; type: string; message?: Message };
+
+/** Shares of the note's Budget the Task, the Plan and each file list may take. */
+const TASK_SHARE = 0.3;
+const PLAN_SHARE = 0.2;
+const FILES_SHARE = 0.08;
 
 const FALLBACK_BODY =
 	"Status and next step:\n(The note writer failed, so only the parts the harness records are here. Check the files and plan above, then continue.)";
@@ -94,11 +113,19 @@ export function registerHandoff(
 	const cfg = settings.handoff;
 	if (!cfg.enabled) return;
 	const write = opts.write ?? writeWithModel;
-	const allowed = new Set(settings.tools.allow);
 	let sincePrompt = 0;
 
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
 		sincePrompt = 0;
+		// pi asks to compact at window - reserveTokens; the extension can only cancel earlier asks.
+		const window = tokenBudget(settings, ctx, opts).window;
+		const wanted = Math.floor(window * (1 - cfg.threshold));
+		const reserve = (opts.reserveTokens ?? piReserveTokens)(ctx);
+		if (reserve !== undefined && reserve < wanted && ctx.hasUI)
+			ctx.ui.notify(
+				`[featherweight] pi will ask to compact at ${Math.round(((window - reserve) / window) * 100)}% of the window, later than the Handoff threshold of ${Math.round(cfg.threshold * 100)}%. Set compaction.reserveTokens to ${wanted} in ~/.pi/agent/settings.json.`,
+				"warning",
+			);
 	});
 	// A new user prompt resets the loop guard.
 	pi.on("before_agent_start", () => {
@@ -146,15 +173,22 @@ export function registerHandoff(
 		const noteTokens = budget.tokens(cfg.noteFraction);
 		const task = currentTask(messages, previous);
 		const plan = currentPlan(messages, previous);
-		const tools = toolsInUse(messages, allowed, pi.getAllTools());
+		const tools = toolsInUse(messages, settings.tools.allow, pi.getAllTools(), new Set(pi.getActiveTools()));
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
+		const taskChars = charsForTokens(noteTokens * TASK_SHARE);
 		const parts = {
-			task: task ? clip(task, charsForTokens(noteTokens * 0.3)) : undefined,
+			// The latest request keeps what it needs; the earlier ones share what is left of the Task's budget.
+			task: task ? clip(task, taskChars) : undefined,
+			earlier: task ? earlierRequests(messages, previous) : [],
+			taskChars,
 			plan,
 			files,
 			tools,
 			pending,
+			// The Plan and the file lists are clipped first, so the model's parts keep a usable share.
+			planChars: charsForTokens(noteTokens * PLAN_SHARE),
+			fileChars: charsForTokens(noteTokens * FILES_SHARE),
 		};
 		const tokensOf = budget.countOrEstimate;
 

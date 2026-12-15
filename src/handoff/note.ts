@@ -4,9 +4,12 @@
  * writes status, facts, changes and dead ends.
  */
 
+import { clip } from "../anchor/anchor.ts";
+import { isAllowed } from "../tools/catalog.ts";
 import {
 	HANDOFF_TAG,
 	type Message,
+	noteEarlierSection,
 	notePlanSection,
 	noteTaskSection,
 	PLAN_TOOL_NAME,
@@ -55,13 +58,15 @@ export function signature(tool: ToolInfo): string {
 }
 
 /**
- * Tools outside the allowlist with at least one successful call, most recent first, as
- * signatures. Built by the harness so the model can keep using them after the handoff.
+ * Loaded tools outside the allowlist (matched by pattern) with at least one successful call,
+ * most recent first, as signatures. Unloaded tools are left out: the model cannot call them.
+ * Built by the harness so the model can keep using them after the handoff.
  */
 export function toolsInUse(
 	messages: readonly Message[],
-	allowed: ReadonlySet<string>,
+	allow: readonly string[],
 	tools: readonly ToolInfo[],
+	active: ReadonlySet<string>,
 	max = 8,
 ): string[] {
 	const ok = new Set(
@@ -72,7 +77,8 @@ export function toolsInUse(
 	for (let i = messages.length - 1; i >= 0 && names.length < max; i--) {
 		for (const c of toolCalls(messages[i] as Message).reverse()) {
 			const name = c.name ?? "";
-			if (!name || allowed.has(name) || names.includes(name) || !ok.has(c.id ?? "")) continue;
+			if (!name || !active.has(name) || isAllowed(name, allow) || names.includes(name) || !ok.has(c.id ?? ""))
+				continue;
 			names.push(name);
 			if (names.length >= max) break;
 		}
@@ -166,6 +172,10 @@ export function cleanBody(body: string, opts: { noChanges: boolean }): string {
 
 export interface NoteParts {
 	task?: string;
+	/** Requests before the Task, oldest first. Shown clipped, newest kept, within `taskChars`. */
+	earlier?: string[];
+	/** Most characters the whole Task section may take. No limit when unset. */
+	taskChars?: number;
 	plan?: PlanStep[];
 	/** The model-written sections. */
 	body: string;
@@ -173,22 +183,93 @@ export interface NoteParts {
 	tools: string[];
 	/** Calls whose results follow the note and the model has not read yet. */
 	pending?: string[];
+	/** Most characters the Plan may take before done steps are left out and step text is shortened. No limit when unset. */
+	planChars?: number;
+	/** Most characters each file list may take; later files are clipped past it. No limit when unset. */
+	fileChars?: number;
 }
 
-const list = (xs: string[], max: number) =>
-	xs.length > max ? `${xs.slice(0, max).join(", ")}, and ${xs.length - max} more` : xs.join(", ");
+/** The first `max` items, and no more than `chars` characters of them, with a count of the rest. */
+const list = (xs: string[], max: number, chars = Number.POSITIVE_INFINITY) => {
+	let n = 0;
+	let used = 0;
+	while (n < xs.length && n < max && (n === 0 || used + (xs[n] as string).length + 2 <= chars)) {
+		used += (xs[n] as string).length + 2;
+		n++;
+	}
+	return n < xs.length ? `${xs.slice(0, n).join(", ")}, and ${xs.length - n} more` : xs.join(", ");
+};
+
+/** What a Plan line costs beyond its text: the status mark, the space after it and the line break, with a little slack. */
+const STEP_MARKUP_CHARS = 6;
+/** Step text is never shortened below this many characters. */
+const MIN_STEP_CHARS = 40;
+
+/**
+ * The Plan section. A Plan longer than `chars` is cut by collapsing the done steps first (left out,
+ * with a count), then by shortening the text of the steps that are left. A step that is not done is
+ * never dropped: the Plan of record is read back from this section, so a dropped step would be lost.
+ * If the steps not done exceed `chars` even at the shortest, they are all kept anyway.
+ */
+function planSection(plan: PlanStep[], chars: number | undefined): string {
+	const cost = (steps: readonly PlanStep[]) =>
+		steps.reduce((sum, s) => sum + s.text.length + STEP_MARKUP_CHARS, 0);
+	const heading = `Plan (${planProgress(plan)}):`;
+	if (chars === undefined || cost(plan) <= chars) return `${heading}\n${notePlanSection(plan)}`;
+
+	const open = plan.filter((s) => s.status !== "done");
+	const collapsed = plan.length - open.length;
+	const fits = cost(open) <= chars;
+	const each = Math.max(MIN_STEP_CHARS, Math.floor(chars / Math.max(1, open.length)) - STEP_MARKUP_CHARS);
+	const shown = fits ? open : open.map((s) => ({ ...s, text: clip(s.text, each) }));
+	const said = [
+		collapsed ? `${collapsed} done step${collapsed === 1 ? "" : "s"} left out` : "",
+		fits ? "" : "long steps shortened",
+	].filter(Boolean);
+	const note = `(Plan clipped: ${said.join(", ")}; every step not done is kept.)`;
+	return shown.length ? `${heading}\n${notePlanSection(shown)}\n${note}` : `${heading}\n${note}`;
+}
+
+const TASK_HEAD = "Task (the user's latest request, as written):";
+const TASK_HEAD_WITH_EARLIER = "Task (earlier requests first, then the latest request as written):";
+/** The longest an earlier request is shown. */
+const EARLIER_ITEM_CHARS = 200;
+
+/**
+ * The Task section: the latest request as written, under a short clipped list of earlier ones when
+ * there are any. The list gets what `taskChars` leaves after the latest request; the newest earlier
+ * requests are kept and the count of older ones is given.
+ */
+function taskSection(task: string, earlier: readonly string[], taskChars: number | undefined): string {
+	const latest = noteTaskSection(task);
+	if (!earlier.length) return `${TASK_HEAD}\n${latest}`;
+	const overhead = TASK_HEAD_WITH_EARLIER.length + noteEarlierSection([]).length + latest.length + 4;
+	const omit = (n: number) => `(${n} older request${n === 1 ? "" : "s"} left out)\n`;
+	let room = (taskChars ?? Number.POSITIVE_INFINITY) - overhead;
+	const shown: string[] = [];
+	for (let i = earlier.length - 1; i >= 0; i--) {
+		const reserve = i > 0 ? omit(i).length : 0;
+		const item = clip(earlier[i] as string, Math.min(EARLIER_ITEM_CHARS, room - reserve - 3));
+		if (room - reserve < 30 || item.length + 3 > room - reserve) break;
+		shown.unshift(item);
+		room -= item.length + 3;
+	}
+	if (!shown.length) return `${TASK_HEAD}\n${latest}`;
+	const left = earlier.length - shown.length;
+	return `${TASK_HEAD_WITH_EARLIER}\n${left ? omit(left) : ""}${noteEarlierSection(shown)}\n${latest}`;
+}
 
 /** Assembles the note. Harness parts go first; the model's sections follow. */
 export function buildNote(p: NoteParts): string {
 	const parts = [
 		"Context was compacted to save space. This note replaces the earlier conversation; the full history is still in the session file.",
 	];
-	if (p.task) parts.push(`Task (the user's latest request, as written):\n${noteTaskSection(p.task)}`);
-	if (p.plan?.length) parts.push(`Plan (${planProgress(p.plan)}):\n${notePlanSection(p.plan)}`);
+	if (p.task) parts.push(taskSection(p.task, p.earlier ?? [], p.taskChars));
+	if (p.plan?.length) parts.push(planSection(p.plan, p.planChars));
 	parts.push(p.body.trim());
 	const files: string[] = [];
-	if (p.files.changed.length) files.push(`Files changed: ${list(p.files.changed, 20)}`);
-	if (p.files.read.length) files.push(`Files read: ${list(p.files.read, 20)}`);
+	if (p.files.changed.length) files.push(`Files changed: ${list(p.files.changed, 20, p.fileChars)}`);
+	if (p.files.read.length) files.push(`Files read: ${list(p.files.read, 20, p.fileChars)}`);
 	if (files.length) parts.push(files.join("\n"));
 	if (p.tools.length) parts.push(`Tools in use (call them directly):\n${p.tools.join("\n")}`);
 	if (p.pending?.length)

@@ -3,6 +3,9 @@
  * changed files, run order, and the summary table. `run.ts` does the process and file work.
  */
 
+import { loadSettings, type Settings } from "../src/settings.ts";
+import { malformedKind } from "../src/telemetry/malformed.ts";
+
 /** One line of `pi --mode json` output, with the time the runner received it. */
 export interface TimedEvent {
 	t: number;
@@ -26,6 +29,9 @@ export interface StreamMetrics {
 	calls: CallMetrics[];
 	toolCalls: number;
 	toolErrors: number;
+	/** Tool calls to a tool that does not exist, and calls whose arguments the tool rejected. Also counted in `toolErrors`. */
+	unknownTools: number;
+	badArguments: number;
 	compactions: number;
 	/** The last non-empty text the assistant wrote. */
 	answer: string;
@@ -52,6 +58,8 @@ export function parseStream(events: readonly TimedEvent[]): StreamMetrics {
 		calls: [],
 		toolCalls: 0,
 		toolErrors: 0,
+		unknownTools: 0,
+		badArguments: 0,
 		compactions: 0,
 		answer: "",
 		settled: false,
@@ -84,7 +92,12 @@ export function parseStream(events: readonly TimedEvent[]): StreamMetrics {
 			open = undefined;
 		} else if (type === "tool_execution_end") {
 			out.toolCalls++;
-			if (event.isError === true) out.toolErrors++;
+			if (event.isError === true) {
+				out.toolErrors++;
+				const kind = malformedKind(event.result);
+				if (kind === "unknown_tool") out.unknownTools++;
+				else if (kind === "bad_arguments") out.badArguments++;
+			}
 		} else if (type === "compaction_end" && event.result && event.aborted !== true) {
 			out.compactions++;
 		} else if (type === "agent_settled") {
@@ -202,6 +215,18 @@ export function plan(
 	return out;
 }
 
+/** The featherweight settings a run used, or that featherweight was not loaded (the stock arm). */
+export type RunSettings = { loaded: false } | { loaded: true; settings: Settings };
+
+/**
+ * What a run records about its settings. The featherweight arm reads `file` as the extension
+ * does (defaults, then the file's changes; a missing or unreadable file means the defaults).
+ */
+export function runSettings(setup: string, file?: string): RunSettings {
+	if (setup !== "featherweight") return { loaded: false };
+	return { loaded: true, settings: loadSettings(file).settings };
+}
+
 /** One line of the results file. */
 export interface RunResult extends PlannedRun, RunTotals {
 	pass: boolean;
@@ -212,12 +237,17 @@ export interface RunResult extends PlannedRun, RunTotals {
 	wallSec: number;
 	toolCalls: number;
 	toolErrors: number;
+	/** Malformed calls among the tool errors; absent in results from before they were counted. */
+	unknownTools?: number;
+	badArguments?: number;
 	compactions: number;
 	window?: number;
 	remote?: boolean;
 	/** Seconds of this run during which a run in the other lane (local or remote) was also going. */
 	overlapSec?: number;
 	answer: string;
+	/** The featherweight settings this run used. Absent in results written before this was recorded. */
+	settings?: RunSettings;
 	at: string;
 }
 
@@ -254,8 +284,8 @@ export function summarize(
 		add(`${r.model}\t${r.setup}\t${allLabel}`, r);
 	}
 	const head =
-		"| model | setup | task | pass | wall s | calls | prompt tokens | peak prompt | output tokens | cache hit | prompt tok/s | gen tok/s | tool errors | compactions | out of scope |";
-	const rows = [head, `|${"---|".repeat(15)}`];
+		"| model | setup | task | pass | wall s | calls | prompt tokens | peak prompt | output tokens | cache hit | prompt tok/s | gen tok/s | tool errors | unknown tool | bad arguments | compactions | out of scope |";
+	const rows = [head, `|${"---|".repeat(17)}`];
 	const keys = [...groups.keys()].sort((a, b) => {
 		const [ma, sa, ta] = a.split("\t");
 		const [mb, sb, tb] = b.split("\t");
@@ -280,7 +310,7 @@ export function summarize(
 			)} | ${stat(
 				rs.map((r) => r.tgTps),
 				1,
-			)} | ${stat(rs.map((r) => r.toolErrors))} | ${stat(rs.map((r) => r.compactions))} | ${rs.filter((r) => r.outOfScope.length > 0).length}/${rs.length} |`,
+			)} | ${stat(rs.map((r) => r.toolErrors))} | ${stat(rs.map((r) => r.unknownTools))} | ${stat(rs.map((r) => r.badArguments))} | ${stat(rs.map((r) => r.compactions))} | ${rs.filter((r) => r.outOfScope.length > 0).length}/${rs.length} |`,
 		);
 	}
 	const notes = [

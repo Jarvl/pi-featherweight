@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { FeatureRecord } from "../events.ts";
+import type { MalformedKind } from "./malformed.ts";
 import type { SlotSizes } from "./slots.ts";
 
 /** One model request and its response. */
@@ -42,6 +43,8 @@ export interface ToolRecord {
 	out_chars: number;
 	/** Tools a catalog search loaded. */
 	loaded?: string[];
+	/** Set when the call was malformed: a tool that does not exist, or arguments the tool rejects. */
+	malformed?: MalformedKind;
 }
 
 /** The tools declared to the model, logged at session start and whenever the set changes. */

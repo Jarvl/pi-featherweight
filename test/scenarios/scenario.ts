@@ -66,8 +66,6 @@ export interface ScenarioOptions {
 	runCheck?: (command: string) => RunResult;
 	/** Writes the model's part of a Handoff note. Default: a fixed four-section body. */
 	writeNote?: FeatherweightOptions["writeNote"];
-	/** Parses a file after an edit or write. Default: no opinion on any file. */
-	syntax?: FeatherweightOptions["syntax"];
 }
 
 export interface Scenario {
@@ -232,7 +230,6 @@ export async function startScenario(options: ScenarioOptions): Promise<Scenario>
 						(async () => ({
 							text: "Status and next step:\nCarry on with the task.\n\nFacts established:\nnone\n\nChanges made:\nnone\n\nDead ends:\nnone",
 						})),
-					syntax: options.syntax ?? (async () => undefined),
 				}),
 		],
 	});

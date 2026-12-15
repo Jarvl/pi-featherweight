@@ -11,12 +11,13 @@ import type {
 	ToolsetRecord,
 	UnloadRecord,
 } from "./log.ts";
+import { SLOT_NAMES, type SlotName } from "./slots.ts";
 
 export interface SessionSummary {
 	session: string;
 	calls: number;
 	/** Mean prompt tokens per call, split by slot. */
-	avgSlots: { system: number; tools: number; turns: number; anchor: number };
+	avgSlots: Record<SlotName, number>;
 	avgPrompt: number;
 	maxPrompt: number;
 	/** Share of prompt tokens served from the KV cache, 0..1. */
@@ -26,6 +27,8 @@ export interface SessionSummary {
 	totalOut: number;
 	tools: { name: string; calls: number; failures: number; avgOutChars: number }[];
 	compactions: number;
+	/** Malformed tool calls: a tool that does not exist, and arguments the tool rejects. */
+	malformed: { unknownTool: number; badArguments: number };
 	/** The latest declared tool set, largest schema first. */
 	toolset?: { name: string; tokens: number }[];
 	searches: number;
@@ -91,12 +94,9 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 	return {
 		session,
 		calls: calls.length,
-		avgSlots: {
-			system: Math.round(avg(calls.map((c) => c.slots.system))),
-			tools: Math.round(avg(calls.map((c) => c.slots.tools))),
-			turns: Math.round(avg(calls.map((c) => c.slots.turns))),
-			anchor: Math.round(avg(calls.map((c) => c.slots.anchor ?? 0))),
-		},
+		avgSlots: Object.fromEntries(
+			SLOT_NAMES.map((n) => [n, Math.round(avg(calls.map((c) => c.slots[n] ?? 0)))]),
+		) as Record<SlotName, number>,
 		avgPrompt: Math.round(avg(calls.map((c) => c.prompt))),
 		maxPrompt: Math.max(0, ...calls.map((c) => c.prompt)),
 		cacheHitRate: promptTotal ? cachedTotal / promptTotal : 0,
@@ -111,6 +111,10 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 				avgOutChars: Math.round(avg(rs.map((r) => r.out_chars))),
 			}))
 			.sort((a, b) => b.calls - a.calls),
+		malformed: {
+			unknownTool: tools.filter((t) => t.malformed === "unknown_tool").length,
+			badArguments: tools.filter((t) => t.malformed === "bad_arguments").length,
+		},
 		compactions: sessionEvents.filter((e) => e.kind === "compaction").length,
 		toolset: toolsets
 			.at(-1)
@@ -156,7 +160,7 @@ export function formatSummary(s: SessionSummary): string {
 	const pct = (x: number) => `${Math.round(x * 100)}%`;
 	const lines = [
 		`Session ${s.session}: ${s.calls} model calls`,
-		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (system ${s.avgSlots.system}, tools ${s.avgSlots.tools}, turns ${s.avgSlots.turns}${s.avgSlots.anchor ? `, anchor ${s.avgSlots.anchor}` : ""})`,
+		`Prompt tokens: avg ${s.avgPrompt}, max ${s.maxPrompt} (${SLOT_NAMES.map((n) => `${n} ${s.avgSlots[n]}`).join(", ")})`,
 		`Cache hit rate: ${pct(s.cacheHitRate)}`,
 	];
 	if (s.avgPpMs !== undefined || s.avgTps !== undefined) {
@@ -171,6 +175,11 @@ export function formatSummary(s: SessionSummary): string {
 			const fail = t.failures ? `, ${t.failures} failed` : "";
 			lines.push(`  ${t.name}: ${t.calls} calls${fail}, avg output ${t.avgOutChars} chars`);
 		}
+	}
+	if (s.malformed.unknownTool + s.malformed.badArguments > 0) {
+		lines.push(
+			`Malformed tool calls: ${s.malformed.unknownTool} unknown tool, ${s.malformed.badArguments} bad arguments`,
+		);
 	}
 	if (s.toolset?.length) {
 		const total = s.toolset.reduce((n, t) => n + t.tokens, 0);
@@ -205,12 +214,6 @@ export function formatSummary(s: SessionSummary): string {
 		);
 	}
 	const repairLabels: Record<Exclude<RepairKind, "loop_stop">, string> = {
-		duplicate: "duplicate warnings",
-		reverted: "broken edits undone",
-		syntax_warning: "syntax warnings",
-		indent_fixed: "edits with indentation fixed",
-		edit_hint: "edit-not-found hints",
-		path_hint: "missing-path hints",
 		tool_hint: "wrong-tool hints",
 		schema_hint: "argument hints",
 		length_recovery: "replies cut off at the output limit, continued",

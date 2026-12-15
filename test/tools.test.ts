@@ -300,6 +300,17 @@ describe("allowlist and catalog hooks", () => {
 		expect(pi.active()).not.toContain("mcp__jira__create_issue");
 	});
 
+	it("keeps a package tool that was loaded before a resume, but not on a new session", async () => {
+		const { pi, run } = setup();
+		await pi.emit("session_start", { reason: "startup" });
+		await run("write the task list");
+		expect(pi.active()).toContain("todo_write");
+		await pi.emit("session_start", { reason: "resume" });
+		expect(pi.active()).toContain("todo_write");
+		await pi.emit("session_start", { reason: "new" });
+		expect(pi.active()).not.toContain("todo_write");
+	});
+
 	it("leaves pi's tools alone when disabled", async () => {
 		const settings = mergeSettings(DEFAULT_SETTINGS, { tools: { enabled: false } });
 		const pi = fakePi([...BUILTINS, ...COMMUNITY]);

@@ -8,7 +8,7 @@ Each server tool becomes `mcp__<server>__<tool>`. Its exposure decides what it c
 
 | Exposure | Effect with pi-featherweight | Context cost |
 | --- | --- | --- |
-| `deferred` (recommended) | Off until the model finds it with `tool_search`, then loaded for the rest of the session | None until loaded |
+| `deferred` (recommended) | Off until the model finds it with `tool_search`, then loaded until it sits idle for a while, when it is unloaded again (a resumed session keeps what it had loaded) | None until loaded |
 | `codemode` (pi's default) | Also found by `tool_search`. pi also turns on its `codemode` tool, which lists servers in its description | Codemode's schema and server list |
 | `direct` | Declared like a built-in. pi-featherweight still turns it off unless it is on the allowlist | Full schema, every call |
 | `hidden` | Never reachable | None |
@@ -45,9 +45,9 @@ If you use one MCP tool in almost every session, add it to the allowlist in `~/.
 ```json
 {
   "tools": {
-    "allow": ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "mcp__github__search_code"]
+    "allow": ["read", "bash", "edit", "write", "grep", "find", "ls", "tool_search", "plan", "mcp__github__search_code"]
   }
 }
 ```
 
-The allowlist replaces the default list, so name every tool you want. `/fw-stats` shows each declared tool with its schema size, so you can see what a tool costs before you keep it on.
+The allowlist replaces the default list, so name every tool you want, including `plan` (leave it out and the plan tool is turned off). Tools loaded with `tool_search` are unloaded again after `tools.idleTurns` turns without a call; allowlisted tools never are. `/fw-stats` shows each declared tool with its schema size, so you can see what a tool costs before you keep it on.

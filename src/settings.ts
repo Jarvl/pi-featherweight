@@ -80,16 +80,8 @@ export interface GateSettings {
 
 export interface RepairSettings {
 	enabled: boolean;
-	/** Warn when an edit's new text repeats the lines right next to it. */
-	duplicateCheck: boolean;
-	/** Parse JSON, JavaScript, TypeScript and Python files after edit and write. */
-	syntaxCheck: boolean;
-	/** Undo an edit or write that leaves a file with a syntax error it did not have before. */
-	revertBrokenEdits: boolean;
-	/** Add hints to tool errors: wrong tool names, bad arguments, edit text not found. */
+	/** Add hints to tool errors: a tool that is off or unknown, and bad arguments. */
 	hints: boolean;
-	/** Fix an edit whose old text differs from the file only in indentation or trailing spaces. */
-	fixIndentation: boolean;
 	/** Times per prompt to continue after a reply cut off at the output limit with no tool call (0: off). */
 	lengthRecovery: number;
 }
@@ -155,8 +147,6 @@ export interface CapSettings {
 	toolOutputFraction: number;
 	/** Most of the context window project instruction files (AGENTS.md and the like) may use together. */
 	contextFilesFraction: number;
-	/** Replace a whole-file read that is over the cap with an outline, its first lines and a grep hint. */
-	fileMap: boolean;
 }
 
 export interface ThinkingSettings {
@@ -231,11 +221,7 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	},
 	repair: {
 		enabled: true,
-		duplicateCheck: true,
-		syntaxCheck: true,
-		revertBrokenEdits: true,
 		hints: true,
-		fixIndentation: true,
 		lengthRecovery: 2,
 	},
 	loopGuard: {
@@ -268,7 +254,6 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 		enabled: true,
 		toolOutputFraction: 0.15,
 		contextFilesFraction: 0.03,
-		fileMap: true,
 	},
 	thinking: {
 		budget: 0,
@@ -305,11 +290,19 @@ export function expandHome(path: string): string {
 	return path;
 }
 
+/** `caps.fileMap` is gone; a settings file that still sets it is read as if it did not. */
+function withoutFileMap(parsed: DeepPartial<Settings>): DeepPartial<Settings> {
+	if (!isPlainObject(parsed) || !isPlainObject(parsed.caps) || !("fileMap" in parsed.caps)) return parsed;
+	const { fileMap: _gone, ...caps } = parsed.caps as Record<string, unknown>;
+	return { ...parsed, caps } as DeepPartial<Settings>;
+}
+
 /**
  * The `outputs` block used to be two keys of `masking`. A settings file that still sets
  * `masking.outputsDir` or `masking.retentionDays` keeps working; the `outputs` keys win.
  */
 function withLegacyOutputs(parsed: DeepPartial<Settings>): DeepPartial<Settings> {
+	parsed = withoutFileMap(parsed);
 	if (!isPlainObject(parsed) || !isPlainObject(parsed.masking)) return parsed;
 	const { outputsDir, retentionDays, ...masking } = parsed.masking as Record<string, unknown>;
 	const legacy: Record<string, unknown> = {};

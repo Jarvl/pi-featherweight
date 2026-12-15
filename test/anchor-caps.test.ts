@@ -364,7 +364,7 @@ describe("stats for anchor and caps", () => {
 			{ t, ev: "cap", session: "s", tool: "read", from: 3000, to: 1200 },
 		];
 		const text = formatSummary(summarizeSession(records as never, "s"));
-		expect(text).toContain("turns 300, anchor 40)");
+		expect(text).toContain("system 100, skills 0, memory 0, tools 200, turns 300, handoff 0, anchor 40)");
 		expect(text).toContain("Capped outputs: 2, about 5600 tokens kept out of context");
 	});
 });

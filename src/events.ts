@@ -50,23 +50,13 @@ export interface FeatherweightEvents {
 /**
  * `pass`: all checks passed. `fail`: a failure went back to the model. `gave_up`: checks still
  * failed after the last round. `plan`: unfinished plan steps went back. `cannot_start`: a check
- * could not start, so the gate is off for the session. `baseline`: the checks ran on the unchanged
+ * could not start and the error went back to the model. `baseline`: the checks ran on the unchanged
  * files before the first edit. `preexisting`: checks failed, but only with failures that were
  * there before the change, so nothing went back.
  */
 export type GateResult = "pass" | "fail" | "gave_up" | "plan" | "cannot_start" | "baseline" | "preexisting";
 
-export type RepairKind =
-	| "duplicate"
-	| "reverted"
-	| "syntax_warning"
-	| "edit_hint"
-	| "indent_fixed"
-	| "tool_hint"
-	| "schema_hint"
-	| "loop_stop"
-	| "length_recovery"
-	| "path_hint";
+export type RepairKind = "tool_hint" | "schema_hint" | "loop_stop" | "length_recovery";
 
 export type FeatureEvent = keyof FeatherweightEvents;
 

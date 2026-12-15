@@ -14,7 +14,7 @@ import { buildAnchor } from "./anchor.ts";
 
 export const PLAN_DESCRIPTION =
 	"Write or update your plan for the task. Send every step each time, marking each one todo, doing or done. " +
-	"The plan is shown back to you at the end of every message.";
+	"The plan is shown back to you after the newest tool result once the context is well filled, and again when it changes.";
 
 /** Plan calls in a row, with no other tool between them, before the next one is refused. */
 export const PLAN_STREAK_LIMIT = 3;

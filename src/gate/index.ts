@@ -156,8 +156,6 @@ export function registerGate(
 	let edited = false;
 	let lastPrint: string | undefined;
 	let lastFailed = false;
-	// Set when a check could not start; the gate stays off for the session.
-	let broken = false;
 	// Each check's outcome on the files as they were before this prompt's first edit.
 	const baseline = new Map<string, Outcome>();
 	// Each check's outcome from the last gate run, with the files' fingerprint after it: reused as
@@ -190,7 +188,6 @@ export function registerGate(
 
 	pi.on("session_start", (_event, ctx) => {
 		detectedFor = "";
-		broken = false;
 		lastRun.clear();
 		setStatus(ctx, statusText(checksFor(ctx.cwd)));
 	});
@@ -208,7 +205,7 @@ export function registerGate(
 
 	// Before the first edit or write of a prompt, record how the checks do on the unchanged files.
 	pi.on("tool_call", async (event, ctx) => {
-		if (!cfg.baseline || baselineTaken || broken || !CHANGE_TOOLS.has(event.toolName)) return undefined;
+		if (!cfg.baseline || baselineTaken || !CHANGE_TOOLS.has(event.toolName)) return undefined;
 		baselineTaken = true;
 		const d = checksFor(ctx.cwd);
 		if (d.checks.length === 0) return undefined;
@@ -272,7 +269,7 @@ export function registerGate(
 		}
 
 		const d = checksFor(ctx.cwd);
-		if (d.checks.length === 0 || broken) return undefined;
+		if (d.checks.length === 0) return undefined;
 		// Run only after changes since the prompt started or since the last check.
 		const print = await fingerprint(ctx.cwd);
 		const changed = edited || (print !== undefined && print !== lastPrint);
@@ -333,31 +330,33 @@ export function registerGate(
 			return undefined;
 		}
 		const { check, result, fresh, old } = failed;
-		// A check that cannot start is a setup problem for the user, not something for the model to fix.
+		// A check that cannot start goes back to the model like a failure (it can set the check up),
+		// but never as a Pre-existing one: `fresh` is undefined for it.
 		const startError = couldNotStart(result);
-		if (startError !== undefined) {
-			broken = true;
-			bus?.emit("gate", { result: "cannot_start", check: check.command, round: rounds, ms });
-			setStatus(ctx, `checks: off, \`${check.command}\` could not start`);
-			if (ctx.hasUI)
-				ctx.ui.notify(
-					`[featherweight] Completion check \`${check.command}\` could not start, so the gate is off until pi restarts: ${startError}`,
-					"warning",
-				);
-			return undefined;
-		}
 		lastFailed = true;
 		if (rounds >= cfg.maxRounds) {
 			bus?.emit("gate", { result: "gave_up", check: check.command, round: rounds, ms });
 			if (ctx.hasUI)
 				ctx.ui.notify(
-					`[featherweight] \`${check.command}\` still fails after ${rounds} rounds of fixes. Stopping here.`,
+					startError !== undefined
+						? `[featherweight] \`${check.command}\` still could not start after ${rounds} rounds of fixes: ${startError}. Stopping here.`
+						: `[featherweight] \`${check.command}\` still fails after ${rounds} rounds of fixes. Stopping here.`,
 					"warning",
 				);
 			return undefined;
 		}
 		rounds++;
-		bus?.emit("gate", { result: "fail", check: check.command, round: rounds, ms });
+		bus?.emit("gate", {
+			result: startError !== undefined ? "cannot_start" : "fail",
+			check: check.command,
+			round: rounds,
+			ms,
+		});
+		if (startError !== undefined)
+			return send(
+				`[Completion check ${rounds} of ${cfg.maxRounds}] You said you were done, but \`${check.command}\` could not start: ${startError}\nThe check itself did not run, so this is not a failure in your code. Set the check up (install what it needs, or fix the command) within the limits of the user's request. If you cannot, say so briefly in your final answer.`,
+				{ kind: "check", command: check.command, code: result.code, round: rounds, startError },
+			);
 
 		const maxChars = tokenBudget(settings, ctx).chars(cfg.outputFraction);
 		const tail = tailOf(result.output, maxChars);
