@@ -30,7 +30,7 @@ Most agent harnesses are built for frontier models with huge context windows. Th
 pi-featherweight keeps pi's core stock and adds a package of extensions that shape every call to the model so it carries only what the current turn needs.
 
 > [!NOTE]
-> **Status:** early. Telemetry, the tool allowlist and catalog, observation masking with idle tool unloading, the tail anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and error hints with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
+> **Status:** early. Telemetry, the tool allowlist and catalog, Masking with idle tool Unloading, the Anchor with a plan tool, output caps, search-first reads, handoff compaction, the completion gate, and error hints with a loop guard are built so far. See [docs/architecture.md](docs/architecture.md) for the design and [docs/research.md](docs/research.md) for the evidence behind it.
 
 ## Principles
 
@@ -49,7 +49,7 @@ pi-featherweight keeps pi's core stock and adds a package of extensions that sha
 | Output caps | Caps each tool result at 15% of the window and project instruction files at 3% | None (hook) |
 | Observation masking | Once the context is half full, replaces old tool output with short pointers and drops old thinking, in one batch | None (hook) |
 | Handoff compaction | Writes a structured handoff note at 75% of the window | Note capped at 10% |
-| Lean tool interface | Bounded reads, file-list search, lint on edit | Smaller than pi's defaults |
+| Built-in tools left alone | pi's read, edit and search tools are not changed; only which tools are offered, and what is sent to the model | None |
 | Allowlist and tool catalog | One search tool over every MCP and community tool; nothing else is visible until used | About 100 tokens |
 | Error hints and loop guard | Adds notes to pi's own tool errors, stops repeated calls | None (hook) |
 | Completion gate | Runs the checks in the repo's AGENTS.md before "done" | Failures only |

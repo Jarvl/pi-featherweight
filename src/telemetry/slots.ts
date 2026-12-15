@@ -25,7 +25,10 @@ export const SLOT_NAMES: readonly SlotName[] = [
 	"handoff",
 	"anchor",
 ];
-const NAMES = SLOT_NAMES;
+
+/** A count of zero for every slot. */
+const zeroSlots = (): Required<SlotSizes> =>
+	Object.fromEntries(SLOT_NAMES.map((n) => [n, 0])) as Required<SlotSizes>;
 
 /** The system message sections pi builds for the skill index and for AGENTS.md (project memory). */
 const SKILLS_SECTION = "skills";
@@ -74,15 +77,7 @@ function textLength(content: unknown): number {
 
 /** Character counts per slot for a full transcript (as seen by the `context_with_system` hook). */
 export function measureSlots(messages: readonly unknown[]): SlotSizes {
-	const sizes: Required<SlotSizes> = {
-		system: 0,
-		skills: 0,
-		memory: 0,
-		tools: 0,
-		turns: 0,
-		handoff: 0,
-		anchor: 0,
-	};
+	const sizes: Required<SlotSizes> = zeroSlots();
 	for (const raw of messages) {
 		const msg = (raw ?? {}) as RequestMessage;
 		if (msg.role === "system") {
@@ -152,18 +147,10 @@ export function slotsToTokens(
 	exact: Partial<Record<ExactSlot, number>> = {},
 ): Required<SlotSizes> {
 	const c = (name: SlotName) => chars[name] ?? 0;
-	const out: Required<SlotSizes> = {
-		system: 0,
-		skills: 0,
-		memory: 0,
-		tools: 0,
-		turns: 0,
-		handoff: 0,
-		anchor: 0,
-	};
-	const fixedNames = NAMES.filter((n) => exact[n as ExactSlot] !== undefined);
-	if (!totalTokens || NAMES.reduce((n, name) => n + c(name), 0) === 0) {
-		for (const name of NAMES) out[name] = exact[name as ExactSlot] ?? tokensForChars(c(name));
+	const out: Required<SlotSizes> = zeroSlots();
+	const fixedNames = SLOT_NAMES.filter((n) => exact[n as ExactSlot] !== undefined);
+	if (!totalTokens || SLOT_NAMES.reduce((n, name) => n + c(name), 0) === 0) {
+		for (const name of SLOT_NAMES) out[name] = exact[name as ExactSlot] ?? tokensForChars(c(name));
 		return out;
 	}
 	let rest = totalTokens;
@@ -171,7 +158,7 @@ export function slotsToTokens(
 		out[name] = Math.min(exact[name as ExactSlot] ?? 0, rest);
 		rest -= out[name];
 	}
-	const names = NAMES.filter((n) => !fixedNames.includes(n));
+	const names = SLOT_NAMES.filter((n) => !fixedNames.includes(n));
 	const sumChars = names.reduce((n, name) => n + c(name), 0);
 	if (sumChars === 0) {
 		out[fixedNames[0] ?? "turns"] += rest;
@@ -190,5 +177,5 @@ export function slotsToTokens(
 
 /** The whole prompt at 4 characters per token. */
 export function estimateTokens(chars: SlotSizes): number {
-	return tokensForChars(NAMES.reduce((n, name) => n + (chars[name] ?? 0), 0));
+	return tokensForChars(SLOT_NAMES.reduce((n, name) => n + (chars[name] ?? 0), 0));
 }

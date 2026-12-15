@@ -72,7 +72,8 @@ function piReserveTokens(ctx: ExtensionContext): number | undefined {
 
 type Entry = { id: string; type: string; message?: Message };
 
-/** Shares of the note's Budget the Plan and each file list may take. */
+/** Shares of the note's Budget the Task, the Plan and each file list may take. */
+const TASK_SHARE = 0.3;
 const PLAN_SHARE = 0.2;
 const FILES_SHARE = 0.08;
 
@@ -175,7 +176,7 @@ export function registerHandoff(
 		const tools = toolsInUse(messages, settings.tools.allow, pi.getAllTools(), new Set(pi.getActiveTools()));
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
-		const taskChars = charsForTokens(noteTokens * 0.3);
+		const taskChars = charsForTokens(noteTokens * TASK_SHARE);
 		const parts = {
 			// The latest request keeps what it needs; the earlier ones share what is left of the Task's budget.
 			task: task ? clip(task, taskChars) : undefined,

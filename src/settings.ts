@@ -80,7 +80,7 @@ export interface GateSettings {
 
 export interface RepairSettings {
 	enabled: boolean;
-	/** Add hints to tool errors: wrong tool names, bad arguments, edit text not found. */
+	/** Add hints to tool errors: a tool that is off or unknown, and bad arguments. */
 	hints: boolean;
 	/** Times per prompt to continue after a reply cut off at the output limit with no tool call (0: off). */
 	lengthRecovery: number;

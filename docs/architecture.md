@@ -201,7 +201,7 @@ The tool set belongs to one session. Each session starts from the Allowlist, whi
 
 The extension never changes what a Built-in tool is given, what it does on disk or what it returns. It may choose which tools are offered, stop a run, and shape what is sent to the model in the Request. It may also replace a Built-in tool outright with an Own tool, as `tool_search` does. The reasons are in ADR 0004.
 
-Two exceptions and allowances:
+Two narrow allowances:
 
 - **The Cap** cuts an oversized result (see Context lifecycle).
 - **Two notes on pi's own errors**, where no tool ran. When a call fails validation, the note shows the correct argument shape for the tool the model named. When the model names a tool that exists but is off, the note says so and points to `tool_search`. When the name matches no tool, the note lists the tools that are on. None ever points at a tool the model did not name.
