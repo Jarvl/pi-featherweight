@@ -21,6 +21,7 @@ import type { Settings } from "../settings.ts";
 import {
 	currentPlan,
 	currentTask,
+	earlierRequests,
 	isHandoffNote,
 	type Message,
 	noteTaskSection,
@@ -174,8 +175,12 @@ export function registerHandoff(
 		const tools = toolsInUse(messages, settings.tools.allow, pi.getAllTools(), new Set(pi.getActiveTools()));
 		const files = filesTouched(messages);
 		const pending = pendingCalls(messages);
+		const taskChars = charsForTokens(noteTokens * 0.3);
 		const parts = {
-			task: task ? clip(task, charsForTokens(noteTokens * 0.3)) : undefined,
+			// The latest request keeps what it needs; the earlier ones share what is left of the Task's budget.
+			task: task ? clip(task, taskChars) : undefined,
+			earlier: task ? earlierRequests(messages, previous) : [],
+			taskChars,
 			plan,
 			files,
 			tools,
