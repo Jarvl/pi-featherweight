@@ -173,10 +173,38 @@ export interface NoteParts {
 	tools: string[];
 	/** Calls whose results follow the note and the model has not read yet. */
 	pending?: string[];
+	/** Most characters the Plan may take; later steps are clipped past it. No limit when unset. */
+	planChars?: number;
+	/** Most characters each file list may take; later files are clipped past it. No limit when unset. */
+	fileChars?: number;
 }
 
-const list = (xs: string[], max: number) =>
-	xs.length > max ? `${xs.slice(0, max).join(", ")}, and ${xs.length - max} more` : xs.join(", ");
+/** The first `max` items, and no more than `chars` characters of them, with a count of the rest. */
+const list = (xs: string[], max: number, chars = Number.POSITIVE_INFINITY) => {
+	let n = 0;
+	let used = 0;
+	while (n < xs.length && n < max && (n === 0 || used + (xs[n] as string).length + 2 <= chars)) {
+		used += (xs[n] as string).length + 2;
+		n++;
+	}
+	return n < xs.length ? `${xs.slice(0, n).join(", ")}, and ${xs.length - n} more` : xs.join(", ");
+};
+
+/** The Plan section, cut to `chars` characters if it is longer, with a line saying so. */
+function planSection(plan: PlanStep[], chars: number | undefined): string {
+	let shown = plan.length;
+	if (chars !== undefined) {
+		let used = 0;
+		shown = 0;
+		for (const step of plan) {
+			used += step.text.length + 6;
+			if (shown > 0 && used > chars) break;
+			shown++;
+		}
+	}
+	const head = `Plan (${planProgress(plan)}):\n${notePlanSection(plan.slice(0, shown))}`;
+	return shown < plan.length ? `${head}\n(Plan clipped: showing ${shown} of ${plan.length} steps.)` : head;
+}
 
 /** Assembles the note. Harness parts go first; the model's sections follow. */
 export function buildNote(p: NoteParts): string {
@@ -184,11 +212,11 @@ export function buildNote(p: NoteParts): string {
 		"Context was compacted to save space. This note replaces the earlier conversation; the full history is still in the session file.",
 	];
 	if (p.task) parts.push(`Task (the user's latest request, as written):\n${noteTaskSection(p.task)}`);
-	if (p.plan?.length) parts.push(`Plan (${planProgress(p.plan)}):\n${notePlanSection(p.plan)}`);
+	if (p.plan?.length) parts.push(planSection(p.plan, p.planChars));
 	parts.push(p.body.trim());
 	const files: string[] = [];
-	if (p.files.changed.length) files.push(`Files changed: ${list(p.files.changed, 20)}`);
-	if (p.files.read.length) files.push(`Files read: ${list(p.files.read, 20)}`);
+	if (p.files.changed.length) files.push(`Files changed: ${list(p.files.changed, 20, p.fileChars)}`);
+	if (p.files.read.length) files.push(`Files read: ${list(p.files.read, 20, p.fileChars)}`);
 	if (files.length) parts.push(files.join("\n"));
 	if (p.tools.length) parts.push(`Tools in use (call them directly):\n${p.tools.join("\n")}`);
 	if (p.pending?.length)

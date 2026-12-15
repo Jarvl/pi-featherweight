@@ -58,6 +58,10 @@ export interface HandoffOptions {
 
 type Entry = { id: string; type: string; message?: Message };
 
+/** Shares of the note's Budget the Plan and each file list may take. */
+const PLAN_SHARE = 0.2;
+const FILES_SHARE = 0.08;
+
 const FALLBACK_BODY =
 	"Status and next step:\n(The note writer failed, so only the parts the harness records are here. Check the files and plan above, then continue.)";
 
@@ -155,6 +159,9 @@ export function registerHandoff(
 			files,
 			tools,
 			pending,
+			// The Plan and the file lists are clipped first, so the model's parts keep a usable share.
+			planChars: charsForTokens(noteTokens * PLAN_SHARE),
+			fileChars: charsForTokens(noteTokens * FILES_SHARE),
 		};
 		const tokensOf = budget.countOrEstimate;
 
