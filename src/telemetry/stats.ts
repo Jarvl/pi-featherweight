@@ -205,10 +205,6 @@ export function formatSummary(s: SessionSummary): string {
 		);
 	}
 	const repairLabels: Record<Exclude<RepairKind, "loop_stop">, string> = {
-		duplicate: "duplicate warnings",
-		reverted: "broken edits undone",
-		syntax_warning: "syntax warnings",
-		indent_fixed: "edits with indentation fixed",
 		edit_hint: "edit-not-found hints",
 		path_hint: "missing-path hints",
 		tool_hint: "wrong-tool hints",

@@ -15,7 +15,7 @@ import { EventBus } from "./events.ts";
 import { type GateOptions, registerGate } from "./gate/index.ts";
 import { type HandoffOptions, registerHandoff } from "./handoff/index.ts";
 import { registerOutputs } from "./outputs/index.ts";
-import { type RepairOptions, registerLoopGuard, registerRepair } from "./repair/index.ts";
+import { registerLoopGuard, registerRepair } from "./repair/index.ts";
 import { registerLengthRecovery } from "./repair/length.ts";
 import { registerRequestRewrite } from "./request/index.ts";
 import { loadSettings, type Settings } from "./settings.ts";
@@ -40,17 +40,14 @@ export interface FeatherweightOptions {
 	counter?: MakeCounter;
 	/** Writes the model's part of a Handoff note. */
 	writeNote?: HandoffOptions["write"];
-	/** Parses a file after an edit or write. */
-	syntax?: RepairOptions["syntax"];
 }
 
 /**
  * Registers every feature on `pi`.
  *
  * The order of the calls below is the order pi runs the handlers of one event:
- * - `tool_call`: the loop guard keys the call, repair may rewrite an edit's arguments, then the
- *   Completion gate takes its baseline.
- * - `tool_result`: repair adds its notes, then caps applies the Cap to what repair returned.
+ * - `tool_call`: the loop guard keys the call, then the Completion gate takes its baseline.
+ * - `tool_result`: repair adds its hints to failed calls, then caps applies the Cap to what repair returned.
  * - `context`: one handler, the Request rewrite, which orders its own steps (see
  *   `request/index.ts`).
  * - `turn_end`: idle tool unloading, length recovery, then the Completion gate.
@@ -69,7 +66,7 @@ export function createFeatherweight(pi: ExtensionAPI, options: FeatherweightOpti
 	const rewrite = registerRequestRewrite(pi, settings, bus, { outputs, unread });
 	registerTools(pi, settings, bus, rewrite);
 	registerLoopGuard(pi, settings, bus);
-	registerRepair(pi, settings, bus, { syntax: options.syntax });
+	registerRepair(pi, settings, bus);
 	registerLengthRecovery(pi, settings, bus);
 	registerCaps(pi, settings, bus, { unread, counter, outputs });
 	registerHandoff(pi, settings, bus, { write: options.writeNote, counter });

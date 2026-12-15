@@ -80,16 +80,8 @@ export interface GateSettings {
 
 export interface RepairSettings {
 	enabled: boolean;
-	/** Warn when an edit's new text repeats the lines right next to it. */
-	duplicateCheck: boolean;
-	/** Parse JSON, JavaScript, TypeScript and Python files after edit and write. */
-	syntaxCheck: boolean;
-	/** Undo an edit or write that leaves a file with a syntax error it did not have before. */
-	revertBrokenEdits: boolean;
 	/** Add hints to tool errors: wrong tool names, bad arguments, edit text not found. */
 	hints: boolean;
-	/** Fix an edit whose old text differs from the file only in indentation or trailing spaces. */
-	fixIndentation: boolean;
 	/** Times per prompt to continue after a reply cut off at the output limit with no tool call (0: off). */
 	lengthRecovery: number;
 }
@@ -231,11 +223,7 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	},
 	repair: {
 		enabled: true,
-		duplicateCheck: true,
-		syntaxCheck: true,
-		revertBrokenEdits: true,
 		hints: true,
-		fixIndentation: true,
 		lengthRecovery: 2,
 	},
 	loopGuard: {

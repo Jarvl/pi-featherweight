@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { editsOf, findDuplicate, notFoundHint, repairIndentation } from "../src/repair/edits.ts";
+import { editsOf, notFoundHint } from "../src/repair/edits.ts";
 import {
 	closestTool,
 	exampleFor,
@@ -14,7 +14,6 @@ import {
 	unknownToolHint,
 } from "../src/repair/hints.ts";
 import { registerLoopGuard, registerRepair, stableKey } from "../src/repair/index.ts";
-import { checkSyntax } from "../src/repair/syntax.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { formatSummary, summarizeSession } from "../src/telemetry/stats.ts";
 import { fakePi } from "./fake-pi.ts";
@@ -27,37 +26,7 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-describe("duplicate check", () => {
-	const fn = (name: string) => `function ${name}() {\n\treturn computeSomething(${name});\n}\n`;
-
-	it("finds new text that repeats the lines right after it", () => {
-		// The model replaced `a` but copied the following function `b` into its new text.
-		const edit = { oldText: fn("a"), newText: `${fn("a2")}\n${fn("b")}` };
-		const file = `${fn("a2")}\n${fn("b")}\n${fn("b")}\n${fn("c")}`;
-		const d = findDuplicate(file, edit);
-		expect(d?.side).toBe("after");
-		expect(d?.block).toEqual(["function b() {", "\treturn computeSomething(b);", "}"]);
-		expect(d?.inEdit).toEqual([5, 7]);
-		expect(d?.neighbour).toEqual([9, 11]);
-	});
-
-	it("finds new text that repeats the lines right before it", () => {
-		const edit = { oldText: fn("b"), newText: `${fn("a")}\n${fn("b2")}` };
-		const file = `${fn("a")}\n${fn("a")}\n${fn("b2")}`;
-		const d = findDuplicate(file, edit);
-		expect(d?.side).toBe("before");
-		expect(d?.block.slice(0, 2)).toEqual(["function a() {", "\treturn computeSomething(a);"]);
-	});
-
-	it("ignores closing braces, and repetition that was already there", () => {
-		expect(findDuplicate("x\n}\n}\n", { oldText: "y\n}", newText: "x\n}" })).toBeUndefined();
-		const block = "const value = compute(1);\nconst other = compute(2);";
-		// The old text already ended with the same lines, so nothing new was duplicated.
-		expect(
-			findDuplicate(`a\n${block}\n${block}\n`, { oldText: `b\n${block}`, newText: `a\n${block}` }),
-		).toBeUndefined();
-	});
-
+describe("edit shapes", () => {
 	it("reads both edit shapes", () => {
 		expect(editsOf({ edits: [{ oldText: "a", newText: "b" }] })).toEqual([{ oldText: "a", newText: "b" }]);
 		expect(editsOf({ edits: '[{"oldText":"a","newText":"b"}]' })).toHaveLength(1);
@@ -86,115 +55,6 @@ describe("edit not found", () => {
 		expect(hint).toContain(
 			'differs from the file at line 2, from character 39 of the trimmed line:\nfile:    const MARK = { done: "[x]", doing: "[>]", todo: "[ ]" };\noldText: const MARK = { done: "[x]", doing: "[>", todo: "[ ]" };',
 		);
-	});
-});
-
-describe("indentation repair", () => {
-	const file =
-		"export function clip(text: string): string {\n\tif (text.length > 10) {\n\t\treturn text.slice(0, 10);\n\t}\n\treturn text;\n}\n";
-
-	it("matches old text written with spaces to the file's tabs, and re-indents the new text", () => {
-		const r = repairIndentation(file, {
-			oldText: "    if (text.length > 10) {\n        return text.slice(0, 10);\n    }\n",
-			newText: "    if (text.length > 20) {\n        return text.slice(0, 20);\n    }\n",
-		});
-		expect(r).toEqual({
-			oldText: "\tif (text.length > 10) {\n\t\treturn text.slice(0, 10);\n\t}",
-			newText: "\tif (text.length > 20) {\n\t\treturn text.slice(0, 20);\n\t}",
-			from: 2,
-			to: 4,
-		});
-		const applied = file.replace(r?.oldText ?? "", r?.newText ?? "");
-		expect(applied).toContain(
-			"\tif (text.length > 20) {\n\t\treturn text.slice(0, 20);\n\t}\n\treturn text;",
-		);
-	});
-
-	it("converts indentation the old text never used by units", () => {
-		const r = repairIndentation(file, {
-			oldText: "    return text;\n}",
-			newText: '    if (!text) {\n        return "";\n    }\n    return text;\n}',
-		});
-		expect(r?.newText).toBe('\tif (!text) {\n\t\treturn "";\n\t}\n\treturn text;\n}');
-	});
-
-	it("puts a new line deeper than any old line inside the matched block's offset", () => {
-		// The model wrote the block one level too shallow and wrapped it in a new `if`.
-		const py = "def f():\n    if a:\n        pass\n";
-		const r = repairIndentation(py, {
-			oldText: "if a:\n    pass",
-			newText: "if b:\n    if a:\n        pass",
-		});
-		expect(r?.newText).toBe("    if b:\n        if a:\n            pass");
-	});
-
-	it("takes one level from the step between two matched lines, not from the block's offset", () => {
-		const py = "class C:\n    def f(self):\n        if a:\n            pass\n";
-		const r = repairIndentation(py, {
-			oldText: "if a:\n    pass",
-			newText: "if b:\n    if a:\n        if c:\n            pass",
-		});
-		expect(r?.newText).toBe(
-			"        if b:\n            if a:\n                if c:\n                    pass",
-		);
-	});
-
-	it("keeps the model's own nesting when the old text has a single indentation", () => {
-		const py = "def f():\n    x = load()\n    return compute(x)\n";
-		const r = repairIndentation(py, {
-			oldText: "x = load()\nreturn compute(x)",
-			newText: "x = load()\nif x:\n    return compute(x)",
-		});
-		expect(r?.newText).toBe("    x = load()\n    if x:\n        return compute(x)");
-	});
-
-	it("keeps the nesting when the old text is one indentation too deep", () => {
-		const py = "x = load()\nreturn compute(x)\n";
-		const r = repairIndentation(py, {
-			oldText: "    x = load()\n    return compute(x)",
-			newText: "    x = load()\n    if x:\n        return compute(x)",
-		});
-		expect(r?.newText).toBe("x = load()\nif x:\n    return compute(x)");
-	});
-
-	it("converts a single indentation that is not a whole number of the file's levels", () => {
-		// Two spaces in a file indented by four: the model's level, not an offset.
-		const py = "def f():\n    x = load()\n    return compute(x)\n";
-		const r = repairIndentation(py, {
-			oldText: "  x = load()\n  return compute(x)",
-			newText: "  x = load()\n  if x:\n    return compute(x)",
-		});
-		expect(r?.newText).toBe("    x = load()\n    if x:\n        return compute(x)");
-	});
-
-	it("leaves exact matches, missing text and ambiguous matches alone", () => {
-		expect(repairIndentation(file, { oldText: "\treturn text;", newText: "x" })).toBeUndefined();
-		expect(repairIndentation(file, { oldText: "  return nothing;", newText: "x" })).toBeUndefined();
-		const twice = "a() {\n\tfoo(bar);\n}\nb() {\n\tfoo(bar);\n}\n";
-		expect(repairIndentation(twice, { oldText: "  foo(bar);", newText: "x" })).toBeUndefined();
-	});
-});
-
-describe("syntax checks", () => {
-	it("parses JSON, JavaScript, TypeScript and Python", { timeout: 30000 }, async () => {
-		const cwd = process.cwd();
-		expect(await checkSyntax("a.json", '{"a": 1}', cwd)).toEqual({ ok: true });
-		expect(await checkSyntax("a.json", '{\n"a": 1,\n}', cwd)).toMatchObject({ ok: false });
-		expect(await checkSyntax("a.js", "export const a = 1;", cwd)).toEqual({ ok: true });
-		expect(await checkSyntax("a.js", "const a = 1;\nconst b = ;", cwd)).toMatchObject({ ok: false, line: 2 });
-		expect(await checkSyntax("a.ts", "const a: number = 1;", cwd)).toEqual({ ok: true });
-		// Type errors are not syntax errors.
-		expect(await checkSyntax("a.ts", 'const a: number = "x";', cwd)).toEqual({ ok: true });
-		expect(await checkSyntax("a.ts", "function f() {\n\treturn 1;\n\n", cwd)).toMatchObject({ ok: false });
-		expect(await checkSyntax("a.tsx", "const x = <div>hi</div>;", cwd)).toEqual({ ok: true });
-		const py = await checkSyntax("a.py", "def f():\n    return 1\n", cwd);
-		if (py) {
-			expect(py).toEqual({ ok: true });
-			expect(await checkSyntax("a.py", "x = 1\ndef f(:\n", cwd)).toMatchObject({ ok: false, line: 2 });
-		}
-		expect(await checkSyntax("a.rs", "fn main( {", cwd)).toBeUndefined();
-		// A folder without typescript falls back to the copy installed with the extension.
-		expect(await checkSyntax("a.ts", "function f() {\n", tmpdir())).toMatchObject({ ok: false });
 	});
 });
 
@@ -334,69 +194,6 @@ describe("repair hooks", () => {
 		expect(r?.content.at(-1)?.text).toContain("already has your newText (its first line is at line 2)");
 	});
 
-	it("undoes an edit that breaks a file that parsed before", async () => {
-		const { tool, events } = setup();
-		// JavaScript, so the check does not depend on a typescript package next to the temp folder.
-		const file = join(dir, "a.js");
-		const good = "function f() {\n\treturn 1;\n}\n";
-		writeFileSync(file, good);
-		const r = await tool("edit", { path: "a.js", edits: [{ oldText: "}\n", newText: "\n" }] }, () =>
-			writeFileSync(file, "function f() {\n\treturn 1;\n\n"),
-		);
-		expect(r?.isError).toBe(true);
-		expect(r?.content[0]?.text).toContain(
-			"Undone: this edit left a.js with a syntax error, so the file was put back the way it was before the call.",
-		);
-		expect(readFileSync(file, "utf8")).toBe(good);
-		expect(events).toEqual([{ kind: "reverted", tool: "edit" }]);
-	});
-
-	it("only warns when the file was already broken, or when reverting is off", async () => {
-		const file = join(dir, "a.json");
-		const s1 = setup();
-		writeFileSync(file, "{,}");
-		const r = await s1.tool("write", { path: "a.json" }, () => writeFileSync(file, '{"a": 1,}'));
-		expect(r?.isError).toBeUndefined();
-		expect(r?.content.at(-1)?.text).toContain("Warning: a.json now has a syntax error");
-		expect(readFileSync(file, "utf8")).toBe('{"a": 1,}');
-
-		const s2 = setup({ revertBrokenEdits: false });
-		writeFileSync(file, "{}");
-		const r2 = await s2.tool("write", { path: "a.json" }, () => writeFileSync(file, "{"));
-		expect(r2?.content.at(-1)?.text).toContain("now has a syntax error");
-		expect(readFileSync(file, "utf8")).toBe("{");
-	});
-
-	it("warns about duplicated lines after an edit", async () => {
-		const { tool, events } = setup();
-		const file = join(dir, "a.py");
-		const block = "def helper():\n    return compute_value(1)\n";
-		writeFileSync(file, `def main():\n    pass\n\n${block}`);
-		const edit = { oldText: "def main():\n    pass\n", newText: `def main():\n    run()\n\n${block}` };
-		const r = await tool("edit", { path: "a.py", edits: [edit] }, () =>
-			writeFileSync(file, `def main():\n    run()\n\n${block}\n${block}`),
-		);
-		expect(r?.content.at(-1)?.text).toContain("are probably duplicated now");
-		expect(events.map((e) => e.kind)).toEqual(["duplicate"]);
-	});
-
-	it("fixes an edit's indentation in place before it runs", async () => {
-		const { pi, events } = setup();
-		const file = join(dir, "a.ts");
-		writeFileSync(file, "function f() {\n\treturn 1;\n}\n");
-		const input = { path: "a.ts", edits: [{ oldText: "  return 1;", newText: "  return 2;" }] };
-		await pi.emit("tool_call", { toolName: "edit", toolCallId: "t9", input }, { cwd: dir });
-		expect(input.edits[0]).toEqual({ oldText: "\treturn 1;", newText: "\treturn 2;" });
-		writeFileSync(file, "function f() {\n\treturn 2;\n}\n");
-		const [h] = pi.handlers.get("tool_result") ?? [];
-		const r = (await h?.(
-			{ toolName: "edit", toolCallId: "t9", input, content: [{ type: "text", text: "ok" }], isError: false },
-			{ cwd: dir },
-		)) as { content: { text: string }[] };
-		expect(r.content.at(-1)?.text).toContain("was matched to lines 2-2 and your newText was re-indented");
-		expect(events.map((e) => e.kind)).toEqual(["indent_fixed"]);
-	});
-
 	it("adds the real lines when an edit's text is not found", async () => {
 		const { tool } = setup();
 		writeFileSync(join(dir, "a.txt"), "alpha\n  beta gamma\ndelta\n");
@@ -514,11 +311,11 @@ describe("repair stats", () => {
 		const rep = (kind: string) => ({ t, ev: "repair", session: "s", kind, tool: "bash" });
 		const text = formatSummary(
 			summarizeSession(
-				[call, rep("repeat_warn"), rep("repeat_warn"), rep("repeat_block"), rep("duplicate")] as never,
+				[call, rep("repeat_warn"), rep("repeat_warn"), rep("repeat_block"), rep("edit_hint")] as never,
 				"s",
 			),
 		);
-		expect(text).toContain("Repairs: 1 duplicate warnings, 2 repeat_warn, 1 repeat_block");
+		expect(text).toContain("Repairs: 1 edit-not-found hints, 2 repeat_warn, 1 repeat_block");
 	});
 
 	it("summarizes repairs and the loop guard", () => {
@@ -536,11 +333,11 @@ describe("repair stats", () => {
 		const rep = (kind: string) => ({ t, ev: "repair", session: "s", kind, tool: "edit" });
 		const text = formatSummary(
 			summarizeSession(
-				[call, rep("duplicate"), rep("duplicate"), rep("reverted"), rep("loop_stop")] as never,
+				[call, rep("edit_hint"), rep("edit_hint"), rep("path_hint"), rep("loop_stop")] as never,
 				"s",
 			),
 		);
-		expect(text).toContain("Repairs: 2 duplicate warnings, 1 broken edits undone");
+		expect(text).toContain("Repairs: 2 edit-not-found hints, 1 missing-path hints");
 		expect(text).toContain("Loop guard: 1 runs stopped");
 	});
 });
