@@ -104,6 +104,7 @@ All settings live in one file, `~/.pi/featherweight/settings.json`. Anything you
     "trigger": "fill",
     "startFraction": 0.5,
     "targetFraction": 0.3,
+    "minSavingFraction": 0.1,
     "stripThinking": true,
     "keepTurns": 10,
     "batchTurns": 5,
@@ -178,7 +179,7 @@ Each module reads its own block of the settings file. Expand one for the details
 <details>
 <summary><b>Observation masking and idle unloading</b> &nbsp;<code>masking</code></summary>
 
-Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, and with `stripThinking` drops the model's thinking from those turns, which is usually most of the history. Each batch makes llama.cpp reprocess most of the prompt, so with the default `trigger` of `"fill"` a batch starts only once the context passes `startFraction` of the window, and it masks enough old turns to bring the context down to about `targetFraction`. A session below half the window is never masked. `"turns"` restores the older behaviour: a batch every `batchTurns` turns once more than `keepTurns` turns exist. The model's own tool calls stay whole, the full output is saved under `outputs.dir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
+Observation masking hides tool output older than the last `keepTurns` turns behind a one-line placeholder, and with `stripThinking` drops the model's thinking from those turns, which is usually most of the history. Each batch makes llama.cpp reprocess most of the prompt, so with the default `trigger` of `"fill"` a batch starts only once the context passes `startFraction` of the window, and it masks enough old turns to bring the context down to about `targetFraction`. A session below half the window is never masked. When the last `keepTurns` turns hold most of the tokens, no batch can reach the target, so two rules stop a batch on every turn: batches are at least `batchTurns` turns apart, and a batch that would remove less than `minSavingFraction` of the window waits until more turns have aged. `"turns"` restores the older behaviour: a batch every `batchTurns` turns once more than `keepTurns` turns exist. The model's own tool calls stay whole, the full output is saved under `outputs.dir` for the model to read again if needed, and pi's session file keeps everything. On the same turn as a batch, tools that `tool_search` loaded and that have not been called for `idleTurns` turns are unloaded. Allowlisted tools never are.
 
 </details>
 

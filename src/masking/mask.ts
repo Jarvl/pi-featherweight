@@ -139,7 +139,8 @@ export function savingsByTurn(messages: readonly Message[], opts: MaskOptions): 
  *
  * A batch is due when the context is past `start` of the window and turns older than
  * `keepTurns` are still unmasked. It masks the fewest turns that bring the context down to
- * `target`, or every old turn if that is not enough.
+ * `target`, or every old turn if that is not enough. A batch that would remove fewer than
+ * `minSaving` tokens is not worth the prompt rebuild it causes, so the boundary stays.
  */
 export function planBoundary(args: {
 	current: number;
@@ -150,6 +151,7 @@ export function planBoundary(args: {
 	start: number;
 	target: number;
 	savings: readonly number[];
+	minSaving?: number;
 }): number {
 	const max = Math.max(0, args.assistantTurns - Math.max(0, args.keepTurns));
 	if (max <= args.current || args.tokens < args.start * args.window) return args.current;
@@ -160,5 +162,6 @@ export function planBoundary(args: {
 		tokens -= args.savings[b] ?? 0;
 		b++;
 	}
+	if (args.tokens - tokens < (args.minSaving ?? 0)) return args.current;
 	return b;
 }
