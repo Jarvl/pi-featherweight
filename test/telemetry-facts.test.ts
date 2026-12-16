@@ -43,7 +43,7 @@ describe("feature facts", () => {
 			ctx,
 		);
 
-		bus.emit("mask", { boundary: 4, hidden: 3, saved: 1200, thinking: 200, reason: "fill" });
+		bus.emit("mask", { hidden: 3, saved: 1200, thinking: 200 });
 		bus.emit("unload", { tools: ["mcp__docs__query"] });
 		bus.emit("cap", { tool: "bash", from: 5000, to: 1200, counted: true });
 		bus.emit("handoff", { reason: "threshold", note: 3000, before: 48000, model: true });
@@ -55,7 +55,7 @@ describe("feature facts", () => {
 		const stamp = { t: expect.any(String), session: "sess-1" };
 		const records = await new TelemetryLog(dir).readRecent(1);
 		expect(records.filter((r) => r.ev !== "session" && r.ev !== "call")).toEqual([
-			{ ...stamp, ev: "mask", boundary: 4, hidden: 3, saved: 1200, thinking: 200, reason: "fill" },
+			{ ...stamp, ev: "mask", hidden: 3, saved: 1200, thinking: 200 },
 			{ ...stamp, ev: "unload", tools: ["mcp__docs__query"] },
 			{ ...stamp, ev: "cap", tool: "bash", from: 5000, to: 1200, counted: true },
 			{ ...stamp, ev: "handoff", reason: "threshold", note: 3000, before: 48000, model: true },

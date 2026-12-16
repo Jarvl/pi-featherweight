@@ -7,8 +7,8 @@
  * 3. Anchor placement goes last, so the Anchor lands after every other change.
  *
  * Each step keeps its own settings block, its own switch and its own Telemetry record, and its
- * logic stays in its feature folder. This module owns what they share between Requests: the
- * Masking boundary, the Anchor placements and the Turn count. All of it starts over together when
+ * logic stays in its feature folder. This module owns what they share between Requests: what is
+ * masked, the Anchor placements and the Turn count. All of it starts over together when
  * a Handoff happened, and there is one rule for that: pi's `session_compact` event, or a
  * Transcript with fewer Turns than the Request before it.
  */
@@ -75,7 +75,7 @@ export function registerRequestRewrite(
 		turns = 0;
 		compacted = false;
 	});
-	// A Handoff replaces the older Turns, so the Masking boundary and the Anchors start over.
+	// A Handoff replaces the older Turns, so what is masked and the Anchors start over.
 	pi.on("session_compact", () => {
 		reset();
 		compacted = true;
@@ -100,7 +100,7 @@ export function registerRequestRewrite(
 		if (settings.masking.enabled) step(masking.apply(messages, count, ctx));
 		if (settings.handoff.enabled)
 			step(cutKeptResults(messages, tokenBudget(settings, ctx).chars(settings.handoff.keptFraction), store));
-		if (settings.anchor.enabled) step(anchor.apply(messages, count, masking.boundary, ctx));
+		if (settings.anchor.enabled) step(anchor.apply(messages, count, masking.thinkingBefore, ctx));
 		return changed ? { messages: messages as unknown as typeof event.messages } : undefined;
 	});
 

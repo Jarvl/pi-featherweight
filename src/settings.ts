@@ -95,24 +95,21 @@ export interface LoopGuardSettings {
 export interface MaskingSettings {
 	enabled: boolean;
 	/**
-	 * What starts a batch. "fill": the context passing `startFraction` of the window; the batch
-	 * masks enough old turns to bring it down to `targetFraction`. "turns": every `batchTurns`
-	 * turns once more than `keepTurns` turns exist. Each batch makes the server reprocess most of
-	 * the prompt, so "fill" batches rarely and only when the space is needed: never within
-	 * `batchTurns` turns of the last batch, and never to save less than `minSavingFraction`.
+	 * A Masking batch starts once the context passes this fraction of the window. Each batch makes
+	 * the server reprocess most of the prompt, so batches are rare and happen only when the space
+	 * is needed: never within `batchTurns` turns of the last one, and never to save less than
+	 * `minSavingFraction`.
 	 */
-	trigger: "fill" | "turns";
-	/** Fill trigger: start a batch once the context passes this fraction of the window. */
 	startFraction: number;
-	/** Fill trigger: a batch masks old turns until the context is estimated below this fraction. */
+	/** A batch masks results, largest first, until the context is estimated below this fraction. */
 	targetFraction: number;
-	/** Fill trigger: a batch that would remove less than this fraction of the window is skipped. */
+	/** A batch that would remove less than this fraction of the window is skipped. */
 	minSavingFraction: number;
-	/** Drop the thinking of masked turns too. Thinking is usually most of the history. */
+	/** Drop the thinking of turns older than `keepTurns` too. Thinking is usually most of the history. */
 	stripThinking: boolean;
-	/** Tool output from this many most recent turns stays whole. A model can override it. */
+	/** Tool output and thinking from this many most recent turns stay whole. A model can override it. */
 	keepTurns: number;
-	/** Turns trigger: older turns are masked this many at a time. Fill trigger: the fewest turns between two batches. */
+	/** The fewest turns between two batches. */
 	batchTurns: number;
 	/** Outputs shorter than this many characters are never masked. */
 	minChars: number;
@@ -233,12 +230,11 @@ export const defaultSettings = (dataDir: string = DATA_DIR): Settings => ({
 	},
 	masking: {
 		enabled: true,
-		trigger: "fill",
 		startFraction: 0.5,
 		targetFraction: 0.3,
 		minSavingFraction: 0.1,
 		stripThinking: true,
-		keepTurns: 10,
+		keepTurns: 3,
 		batchTurns: 5,
 		minChars: 300,
 	},

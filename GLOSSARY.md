@@ -49,15 +49,11 @@ Cutting a single tool result down to its **Budget**.
 _Avoid_: Using "cap" for any other **Budget**; truncation.
 
 **Masking**:
-Replacing older tool results in a **Request** with **Placeholders**.
-_Avoid_: Observation masking, hiding, trimming.
-
-**Masking boundary**:
-The **Turn** before which tool results are replaced by **Masking**.
-_Avoid_: Boundary on its own, cutoff.
+Replacing tool results the model has already replied to with **Placeholders** in a **Request**, largest first.
+_Avoid_: Observation masking, hiding, trimming, Masking boundary (results are no longer masked by age).
 
 **Masking batch**:
-One move of the **Masking boundary**, which masks several **Turns** at once so the start of the **Request** changes rarely.
+The one moment **Masking** changes what is masked: it masks several results at once and strips the thinking of older **Turns**, so the **Request** changes rarely.
 _Avoid_: Batch on its own, sweep, pass.
 
 **Request rewrite**:

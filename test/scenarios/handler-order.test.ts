@@ -148,9 +148,13 @@ describe("turn_end: idle unload, length recovery, then the Completion gate", () 
 				"a.txt": "one\n",
 				"f1.txt": lines(20, "f1"),
 			},
-			// A loaded tool goes idle on the fourth Turn, and every Turn starts a Masking batch, so the
-			// unload falls on the same turn_end as the cut-off reply.
-			settings: { tools: { idleTurns: 4 }, masking: { trigger: "turns", keepTurns: 1, batchTurns: 1 } },
+			// A loaded tool goes idle on the fourth Turn. A Masking batch starts whenever there is a
+			// result to mask, and the read of f1.txt becomes one once the cut-off reply follows it, so
+			// the unload falls on the same turn_end as the cut-off reply.
+			settings: {
+				tools: { idleTurns: 4 },
+				masking: { startFraction: 0, targetFraction: 0, minSavingFraction: 0, keepTurns: 1, batchTurns: 1 },
+			},
 			tools: [
 				{
 					name: "widget_lookup",
@@ -201,13 +205,10 @@ describe("turn_end: idle unload, length recovery, then the Completion gate", () 
 
 		expect(actions(await s.end())).toEqual([
 			"gate:baseline",
-			"mask",
-			"mask",
 			"unload",
 			"repair:length_recovery",
 			"mask",
 			"gate:fail",
-			"mask",
 		]);
 	});
 });

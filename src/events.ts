@@ -8,18 +8,14 @@
  * are tokens: counted by llama.cpp where the feature counted, otherwise the Budget's estimate.
  */
 export interface FeatherweightEvents {
-	/** A masking batch took effect: tool outputs from turns before `boundary` are now hidden. */
+	/** A Masking batch took effect. */
 	mask: {
-		/** Tool output from assistant turns before this index is hidden. */
-		boundary: number;
-		/** Outputs hidden in total (this batch and earlier ones still in context). */
+		/** Tool results this batch masked. */
 		hidden: number;
-		/** Estimated tokens removed from each request by masking. */
+		/** Estimated tokens this batch removed from each Request, thinking included. */
 		saved: number;
-		/** Estimated tokens of thinking dropped from masked turns (included in `saved`). */
+		/** Estimated tokens of thinking this batch stripped (included in `saved`). */
 		thinking?: number;
-		/** What started the batch: the context's fill level, or the turn count. */
-		reason?: "fill" | "turns";
 	};
 	/** Tools unloaded after sitting idle. */
 	unload: { tools: string[] };

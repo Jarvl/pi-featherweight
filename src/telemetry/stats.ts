@@ -34,7 +34,7 @@ export interface SessionSummary {
 	searches: number;
 	/** Tools the catalog loaded this session, in order. */
 	loaded: string[];
-	/** Masking batches, and the latest batch's hidden outputs and estimated tokens saved per request. */
+	/** Masking batches, the outputs they hid and the estimated tokens they saved per request. */
 	masking: { batches: number; hidden: number; saved: number };
 	/** Tools unloaded after sitting idle, in order. */
 	unloaded: string[];
@@ -122,7 +122,11 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			.sort((a, b) => b.tokens - a.tokens),
 		searches: searches.length,
 		loaded: searches.flatMap((t) => t.loaded ?? []),
-		masking: { batches: masks.length, hidden: masks.at(-1)?.hidden ?? 0, saved: masks.at(-1)?.saved ?? 0 },
+		masking: {
+			batches: masks.length,
+			hidden: masks.reduce((n, m) => n + m.hidden, 0),
+			saved: masks.reduce((n, m) => n + m.saved, 0),
+		},
 		unloaded: unloads.flatMap((u) => u.tools),
 		capped: {
 			count: caps.length,

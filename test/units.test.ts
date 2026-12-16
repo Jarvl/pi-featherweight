@@ -241,12 +241,12 @@ describe("stats", () => {
 				cached: 0,
 				out: 1,
 			},
-			{ t, ev: "mask", session: "s", boundary: 5, hidden: 4, saved: 900 },
-			{ t, ev: "mask", session: "s", boundary: 10, hidden: 9, saved: 2100 },
+			{ t, ev: "mask", session: "s", hidden: 4, saved: 900 },
+			{ t, ev: "mask", session: "s", hidden: 9, saved: 2100 },
 			{ t, ev: "unload", session: "s", tools: ["mcp__docs__query"] },
 		];
 		const text = formatSummary(summarizeSession(records as never, "s"));
-		expect(text).toContain("Masking: 2 batches, 9 outputs hidden, about 2100 tokens saved per request");
+		expect(text).toContain("Masking: 2 batches, 13 outputs hidden, about 3000 tokens saved per request");
 		expect(text).toContain("Unloaded when idle: mcp__docs__query");
 	});
 
