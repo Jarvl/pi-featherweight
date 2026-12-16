@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
-import { maskBoundary, maskMessages, placeholder } from "../src/masking/mask.ts";
+import { placeholder } from "../src/masking/mask.ts";
 import { OutputStore } from "../src/outputs/index.ts";
 import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
@@ -34,60 +34,17 @@ function convo(turns: number, result: (i: number) => Partial<Msg> = () => ({})):
 	return msgs;
 }
 
-const opts = { keepTurns: 10, batchTurns: 5, minChars: 300, keepTools: new Set(["tool_search"]) };
 const textOf = (m: Msg | undefined) => ((m?.content ?? []) as { text: string }[])[0]?.text ?? "";
+/** The result of Turn `i` in a Request built from `convo`. */
+const resultOf = (out: Msg[], i: number) => textOf(out[2 + 2 * i]);
 
-describe("maskBoundary", () => {
-	it("advances in batches once more than keepTurns turns exist", () => {
-		expect(maskBoundary(10, 10, 5)).toBe(0);
-		expect(maskBoundary(14, 10, 5)).toBe(0);
-		expect(maskBoundary(15, 10, 5)).toBe(5);
-		expect(maskBoundary(19, 10, 5)).toBe(5);
-		expect(maskBoundary(20, 10, 5)).toBe(10);
-		expect(maskBoundary(3, 0, 1)).toBe(3);
-		expect(maskBoundary(7, 2, 0)).toBe(5);
-	});
-});
+/**
+ * A Turn of `convo` is about 244 tokens, so with this Window a Request of 15 Turns is the first
+ * past the Masking start (3,600 tokens): 14 Turns hold about 3,414 tokens, 15 about 3,657.
+ */
+const WINDOW = 7200;
 
-describe("maskMessages", () => {
-	it("hides tool output before the boundary and keeps the calls", () => {
-		const saved: string[] = [];
-		const msgs = convo(16);
-		const r = maskMessages(msgs, opts, (id) => {
-			saved.push(id);
-			return `/out/${id}.txt`;
-		});
-		expect(r.boundary).toBe(5);
-		expect(r.changed).toBe(true);
-		expect(r.hidden.map((h) => h.toolCallId)).toEqual(["c0", "c1", "c2", "c3", "c4"]);
-		expect(saved).toEqual(["c0", "c1", "c2", "c3", "c4"]);
-		expect(textOf(r.messages[2])).toBe(
-			"[Output hidden to save context (20 lines). Full text saved to /out/c0.txt; read that file if you need it again.]",
-		);
-		expect(textOf(r.messages[12])).toContain("line 0"); // turn 5 stays whole
-		expect(r.messages[1]).toBe(msgs[1]); // assistant calls untouched
-		expect(textOf(msgs[2] as Msg)).toContain("line 0"); // input not mutated
-	});
-
-	it("keeps short outputs and tool_search results", () => {
-		const r = maskMessages(
-			convo(15, (i) =>
-				i === 0 ? { content: [{ type: "text", text: "short" }] } : i === 1 ? { toolName: "tool_search" } : {},
-			),
-			opts,
-			() => undefined,
-		);
-		expect(r.hidden.map((h) => h.toolCallId)).toEqual(["c2", "c3", "c4"]);
-		expect(textOf(r.messages[2])).toBe("short");
-	});
-
-	it("is stable between batches, so the cached prefix does not change", () => {
-		const a = maskMessages(convo(15), opts, () => "/p");
-		const b = maskMessages(convo(19), opts, () => "/p");
-		expect(b.messages.slice(0, a.messages.length)).toEqual(a.messages);
-		expect(maskMessages(convo(14), opts, () => "/p").changed).toBe(false);
-	});
-
+describe("placeholder", () => {
 	it("describes errors and images", () => {
 		expect(placeholder("a\nb", 2, undefined, true)).toBe(
 			"[Error output hidden to save context (2 lines, 2 images).]",
@@ -104,55 +61,69 @@ describe("masking hooks", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	const ctx = { model: { id: "m" }, sessionManager: { getSessionId: () => "sess/1" } };
+	const ctx = { model: { id: "m", contextWindow: WINDOW }, sessionManager: { getSessionId: () => "sess/1" } };
 
-	it("rewrites the request, saves outputs and reports each batch once", async () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, { masking: { trigger: "turns" }, outputs: { dir } });
+	const start = async (overrides: Parameters<typeof mergeSettings<typeof DEFAULT_SETTINGS>>[1] = {}) => {
+		const settings = mergeSettings(
+			mergeSettings(DEFAULT_SETTINGS, { outputs: { dir }, anchor: { enabled: false } }),
+			overrides,
+		);
 		const pi = fakePi();
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
 		bus.on("mask", (e) => masks.push(e));
 		registerRequestRewrite(pi.api, settings, bus);
 		await pi.emit("session_start", { reason: "startup" }, ctx);
+		return { pi, masks };
+	};
 
-		const run = (turns: number) => pi.request(convo(turns), ctx);
-		const unmasked = convo(12);
+	it("rewrites the request, saves outputs and reports each batch once", async () => {
+		const { pi, masks } = await start();
+		const unmasked = convo(14);
 		expect(await pi.request(unmasked, ctx)).toBe(unmasked);
-		const out = await run(15);
-		expect(textOf(out[2])).toContain("Full text saved to");
+
+		const msgs = convo(15);
+		const out = await pi.request(msgs, ctx);
 		const file = join(dir, "sess_1", "c0.txt");
+		expect(resultOf(out, 0)).toBe(
+			`[Output hidden to save context (20 lines). Full text saved to ${file}; read that file if you need it again.]`,
+		);
 		expect(readFileSync(file, "utf8")).toBe(long(20));
-		await run(16);
-		await run(20);
-		expect(masks.map((m) => m.boundary)).toEqual([5, 10]);
-		expect(masks[0]?.hidden).toBe(5);
+		expect(out[1]).toBe(msgs[1]); // the calls are untouched
+		expect(resultOf(msgs, 0)).toContain("line 0"); // input not mutated
+		expect(resultOf(out, 14)).toContain("line 0"); // the newest turns stay whole
+		expect(masks).toHaveLength(1);
+		expect(masks[0]?.masked).toBeGreaterThan(0);
 		expect(masks[0]?.saved).toBeGreaterThan(0);
+
+		// The next Requests extend this one: what is masked does not change between batches.
+		const next = await pi.request(convo(16), ctx);
+		expect(next.slice(0, out.length)).toEqual(out);
+		expect(masks).toHaveLength(1);
+	});
+
+	it("keeps short outputs and tool_search results", async () => {
+		const { pi } = await start();
+		const out = await pi.request(
+			convo(16, (i) =>
+				i === 0 ? { content: [{ type: "text", text: "short" }] } : i === 1 ? { toolName: "tool_search" } : {},
+			),
+			ctx,
+		);
+		expect(resultOf(out, 0)).toBe("short");
+		expect(resultOf(out, 1)).toContain("line 0");
+		expect(resultOf(out, 2)).toContain("hidden");
 	});
 
 	it("uses a model's own keepTurns", async () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { trigger: "turns" },
-			outputs: { dir },
-			models: { m: { keepTurns: 2 } },
-		});
-		const pi = fakePi();
-		registerRequestRewrite(pi.api, settings, new EventBus());
-		await pi.emit("session_start", { reason: "startup" }, ctx);
-		const out = await pi.request(convo(7), ctx);
-		expect(textOf(out[2])).toContain("hidden");
+		const { pi } = await start({ masking: { minSavingFraction: 0 }, models: { m: { keepTurns: 12 } } });
+		const out = await pi.request(convo(15), ctx);
+		expect(resultOf(out, 2)).toContain("hidden");
+		expect(resultOf(out, 3)).toContain("line 0"); // the default would have masked this one too
 	});
 
 	it("leaves the request alone when disabled", async () => {
-		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { enabled: false, trigger: "turns" },
-			outputs: { dir },
-		});
-		const pi = fakePi();
-		const bus = new EventBus();
-		const masks: FeatherweightEvents["mask"][] = [];
-		bus.on("mask", (e) => masks.push(e));
-		registerRequestRewrite(pi.api, settings, bus);
-		await pi.emit("session_start", { reason: "startup" }, ctx);
+		const { pi, masks } = await start({ masking: { enabled: false } });
 		const msgs = convo(20);
 		expect(await pi.request(msgs, ctx)).toBe(msgs);
 		expect(masks).toEqual([]);
@@ -181,7 +152,6 @@ describe("idle unloading", () => {
 		// Load every match, so these tests do not depend on ranking scores.
 		const base = mergeSettings(DEFAULT_SETTINGS, {
 			tools: { minRelativeScore: 0 },
-			masking: { trigger: "turns" },
 			outputs: { dir },
 		});
 		const settings = mergeSettings(base, overrides);
@@ -192,12 +162,16 @@ describe("idle unloading", () => {
 		// The store is passed in, so a session can start without a session id.
 		const outputs = new OutputStore(settings.outputs);
 		registerTools(pi.api, settings, bus, registerRequestRewrite(pi.api, settings, bus, { outputs }));
-		const ctx = { model: { id: "m" } };
-		/** Simulates one request with `turns` assistant turns in context, then the turn ending. */
+		const ctx = { model: { id: "m", contextWindow: WINDOW } };
+		/**
+		 * Simulates one request with `turns` assistant turns in context, then the turn ending with
+		 * the reply and result that the next request adds.
+		 */
 		const turn = async (turns: number, call?: string) => {
 			await pi.emit("context", { messages: convo(turns) }, ctx);
 			if (call) await pi.emit("tool_execution_end", { toolName: call }, ctx);
-			await pi.emit("turn_end", {}, ctx);
+			const [message, ...toolResults] = convo(turns + 1).slice(-2);
+			await pi.emit("turn_end", { message, toolResults }, ctx);
 		};
 		const search = (query: string) => pi.tools.get("tool_search")?.execute?.("id", { query });
 		return { pi, unloads, turn, search };

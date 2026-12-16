@@ -74,7 +74,7 @@ pi stays a stock install that you update normally. All small-model behaviour liv
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Each module is a folder under `src/` with its own settings block and switch, so it can be turned off to measure its effect. They are wired together in one place, `createFeatherweight`, which fixes the order of their handlers on shared pi events. The modules share some state: the Masking boundary, where Anchors were placed, the turn count, the output store. That is why they are one extension; see ADR 0003. Nothing supports replacing one module with another implementation.
+Each module is a folder under `src/` with its own settings block and switch, so it can be turned off to measure its effect. They are wired together in one place, `createFeatherweight`, which fixes the order of their handlers on shared pi events. The modules share some state: which results are masked, where Anchors were placed, the turn count, the output store. That is why they are one extension; see ADR 0003. Nothing supports replacing one module with another implementation.
 
 The two starred modules, the Anchor and the Completion gate, have the strongest evidence for raising a small model's output quality.
 
@@ -86,24 +86,30 @@ Each model call is assembled from most stable to least stable, so the cached pre
 
 1. **Stable prefix:** system prompt, tool definitions, skill index and capped AGENTS.md. This changes only between sessions, or when a tool is Loaded or Unloaded.
 2. **Handoff note**, if a Handoff has happened.
-3. **Working turns:** messages and tool results since the last Handoff. The last 10 turns stay whole. Older tool output is replaced by a one-line Placeholder that points to the Saved output.
-4. **Anchor:** the Task (its first 1,500 characters, keeping start and end), the Plan with each step's state (written by the model through the `plan` tool), and the parts of files left unread. Once Fill passes 40% of the window, it is appended to the newest tool result and kept there on later Requests; a new copy is added when its text changes or every 8 turns, and old copies go with masked turns. Never saved to the session.
+3. **Working turns:** messages and tool results since the last Handoff. The last 3 turns stay whole. Once Fill passes half the window, the largest older tool output is replaced by a one-line Placeholder that points to the Saved output.
+4. **Anchor:** the Task (its first 1,500 characters, keeping start and end), the Plan with each step's state (written by the model through the `plan` tool), and the parts of files left unread. Once Fill passes 40% of the window, it is appended to the newest tool result and kept there on later Requests; a new copy is added when its text changes or every 8 turns, and old copies go once Masking strips the thinking of their turn. Never saved to the session.
 
 The Anchor is append-only because of what the SWE-bench run showed. A block rebuilt at the very end of every Request sits between the history and the model's reply, so on the next call llama.cpp has to roll back past it and reprocess the previous reply, thinking included. Featherweight runs reprocessed 6 to 8 times as many prompt tokens as stock pi this way: a median of 1,339 vs 136 uncached tokens per call on Ornith-1.5-35B-A3B, and 2,046 vs 433 on Qwen 4. The research behind the Anchor found that the end of the prompt matters most past about half the window, so below 40% it is left out.
 
-One module, the Request rewrite (`src/request`), is the only `context` hook. It runs Masking, then the cut of the results kept after a Handoff, then the Anchor, and it owns what they share: the Masking boundary, where Anchors were placed and the turn count. All of that starts over together after a Handoff.
+One module, the Request rewrite (`src/request`), is the only `context` hook. It runs Masking, then the cut of the results kept after a Handoff, then the Anchor, and it owns what they share: which results are masked, the turn before which thinking is stripped, where Anchors were placed and the turn count. All of that starts over together after a Handoff.
 
 ### Masking
 
 Masking changes only what is sent; pi's session file keeps every output whole. Each Masking batch rewrites earlier context, so the server reprocesses most of the prompt: 14K to 20K tokens per batch in the SWE-bench run, to remove 0.2K to 4K. With a local prefix cache, tokens already cached cost almost nothing, so Masking saves context space, not compute; the "half the cost" result it is based on counts billed input tokens.
 
-So a batch starts only once Fill passes half the window, and it masks enough old turns, oldest first, to bring Fill down to about 30%, which makes batches rare. It never reaches into the last 10 turns. When those 10 turns hold most of the tokens (long thinking, which is kept there), no batch can reach 30%, and Fill is over half again on the next turn. In the second SWE-bench run that moved the boundary one or two turns at a time, 4 to 7 times in a long session, each time for a near-full reread. So batches are at least 5 turns apart, and a batch that would remove less than 10% of the window is skipped until more turns have aged. Masked turns also lose their thinking: both models tested keep thinking in the history, and it was 60 to 80% of everything the model saw again. Two kinds of result are never masked: results under 300 characters, and `tool_search` results, which are the only place the model sees a Loaded tool's signature and usage notes.
+So a batch starts only once Fill passes half the window, which makes batches rare. A batch first strips the thinking of every turn older than the last 3: both models tested keep thinking in the history, and it was 60 to 80% of everything the model saw again. It then masks tool results, largest first, until Fill is estimated at about 30%. Nothing is masked between batches, so the Request stays the same from one batch to the next.
+
+A result can be masked once the model has replied to it, meaning a reply follows it in the Transcript. Results after the last reply are never masked, and neither are results in the last 3 turns, because the largest result is often the one in use (a file just read, about to be edited). Two more kinds are never masked: results under 300 characters, and `tool_search` results, which are the only place the model sees a Loaded tool's signature and usage notes.
+
+Results used to be masked oldest first, never within the last 10 turns. Several large results in a row could then carry Fill from 50% to the Handoff at 75% with nothing old enough to mask, which is the kind of Handoff Masking exists to prevent. Size order reaches those results as soon as the model has replied to them.
+
+When the kept turns hold most of the tokens, no batch can reach 30%, and Fill is over half again on the next turn. In the second SWE-bench run that started a batch every one or two turns, 4 to 7 times in a long session, each time for a near-full reread. So batches are at least 5 turns apart, and a batch that would remove less than 10% of the window (thinking included) is skipped until more can be removed.
+
+What is masked is held as the set of masked results and the turn before which thinking is stripped. Both change only in a batch and both start over after a Handoff. An Anchor copy is dropped once that turn passes the copy's own turn. When that drops the only copy, a new one is placed on the same Request, so a Request past 40% Fill is never left without an Anchor.
+
+Replaying the 8 SWE-bench Verified Mini sessions that masked (`scripts/masking-replay.ts`, 65K window) gives no batches closer than 5 turns in either order. Size order with the last 10 turns kept starts 15 batches, the same as age order, and with the last 3 kept it starts 18. The tokens read again after batches fall from about 297K (age order) to about 213K, because each Request is smaller once more is masked. The replay takes Fill from the recorded runs, so it cannot show how Fill evolves under size order. The default of 3 kept turns is provisional until the task set and SWE-bench Mini are run with 0, 3 and 10.
 
 Idle tool Unloading runs on the same turn as a batch, so it adds no extra rebuild. Masking is preferred over summarizing because it matched LLM summarization on solve rate, and it costs no model call.
-
-A second trigger, a batch every N turns, is in the code and off by default. **To be removed.**
-
-A known gap: because the last 10 turns are protected, several large results in a row can carry Fill from 50% to the Handoff at 75% with nothing for Masking to remove. A change to mask the largest already-read results first is tracked as a separate issue.
 
 ### The Cap
 
@@ -323,7 +329,7 @@ Built:
 
 - Telemetry and `/fw-stats`
 - The Allowlist and tool catalog, with idle Unloading
-- Masking, by Fill
+- Masking, by Fill, largest already-read results first
 - The Anchor and the `plan` tool
 - The Cap and the AGENTS.md cut
 - The Handoff
@@ -334,19 +340,17 @@ Built:
 
 To be removed:
 
-- The "every N turns" Masking trigger
 - Cut-off reply recovery, once the thinking budget is on
 
 Not built, in rough order:
 
-1. Masking the largest already-read results first (separate issue)
-2. The settings sweep in the benchmark runner
-3. The system prompt rewritten into at most 12 small-model rules
-4. The budget alarm
-5. Skills for common CLIs
-6. Promote and Demote
-7. Side-model jobs, `/big`, `/think` and the lessons file
-8. Narrowing Completion checks to the files that changed
+1. The settings sweep in the benchmark runner (it also sets the number of turns Masking keeps whole)
+2. The system prompt rewritten into at most 12 small-model rules
+3. The budget alarm
+4. Skills for common CLIs
+5. Promote and Demote
+6. Side-model jobs, `/big`, `/think` and the lessons file
+7. Narrowing Completion checks to the files that changed
 
 A baseline of stock pi at 64K and 32K on the task set, with thinking off and on, has tooling but no recorded results yet.
 

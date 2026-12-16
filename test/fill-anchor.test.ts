@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EventBus, type FeatherweightEvents } from "../src/events.ts";
 import { contextTokens, messageChars } from "../src/fill.ts";
-import { maskMessages, planBoundary, savingsByTurn } from "../src/masking/mask.ts";
 import { registerRequestRewrite } from "../src/request/index.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings.ts";
 import { measureSlots } from "../src/telemetry/slots.ts";
@@ -77,118 +76,140 @@ describe("context fill", () => {
 });
 
 describe("fill-based masking", () => {
-	it("plans the fewest turns that reach the target, never past keepTurns", () => {
-		const base = { current: 0, assistantTurns: 20, keepTurns: 10, window: WINDOW, start: 0.5, target: 0.3 };
-		const savings = Array(20).fill(500);
-		expect(planBoundary({ ...base, tokens: 4900, savings })).toBe(0); // below start
-		expect(planBoundary({ ...base, tokens: 5000, savings })).toBe(4); // 5,000 - 4 x 500 = 3,000
-		expect(planBoundary({ ...base, tokens: 9000, savings })).toBe(10); // capped at turn 10
-		expect(planBoundary({ ...base, current: 10, tokens: 9000, savings })).toBe(10); // nothing left
-		expect(planBoundary({ ...base, tokens: 5000, savings, minSaving: 2000 })).toBe(4); // saves 2,000
-		expect(planBoundary({ ...base, tokens: 5000, savings, minSaving: 2001 })).toBe(0); // not worth it
-	});
-
-	it("counts thinking and long outputs as savings, and strips thinking of masked turns", () => {
-		const msgs = convo(3, 3000);
-		const opts = {
-			keepTurns: 1,
-			batchTurns: 1,
-			minChars: 300,
-			keepTools: new Set<string>(),
-			stripThinking: true,
-		};
-		const savings = savingsByTurn(msgs, opts);
-		expect(savings).toHaveLength(3);
-		expect(savings[0]).toBeCloseTo(500 + (2000 - 120) / 4);
-		const r = maskMessages(msgs, { ...opts, boundary: 2 }, () => undefined);
-		expect(r.thinkingChars).toBe(4000);
-		expect(partsOf(r.messages[1]).map((p) => p.type)).toEqual(["toolCall"]);
-		expect(partsOf(r.messages[5]).map((p) => p.type)).toEqual(["thinking", "toolCall"]); // turn 2 kept
-		expect(partsOf(r.messages[2])[0]?.text).toMatch(/^\[Output hidden/);
-		expect(partsOf(msgs[1]).length).toBe(2); // input not mutated
-	});
-
-	it("masks once the context passes the start fraction, then holds the boundary", async () => {
+	/** A session with Masking and no Anchor, and the record of each Masking batch so far. */
+	const session = async (masking: Record<string, unknown> = {}) => {
 		const pi = fakePi();
 		const bus = new EventBus();
 		const masks: FeatherweightEvents["mask"][] = [];
 		bus.on("mask", (e) => masks.push(e));
-		const settings = mergeSettings(DEFAULT_SETTINGS, { ...NO_SAVES, anchor: { enabled: false } });
+		const settings = mergeSettings(DEFAULT_SETTINGS, { ...NO_SAVES, anchor: { enabled: false }, masking });
 		registerRequestRewrite(pi.api, settings, bus);
 		await pi.emit("session_start", { reason: "startup" }, ctx);
+		return { pi, masks };
+	};
+	const typesOf = (out: Msg[], turn: number) => partsOf(out[1 + 2 * turn]).map((p) => p.type);
+
+	it("starts a batch once the context passes the start fraction, then changes nothing until the next", async () => {
+		const { pi, masks } = await session();
 
 		// 14 turns at 4,000 tokens (40% of the window): no batch.
-		const below = await pi.request(convo(14, 4000), ctx);
-		expect(partsOf(below[1]).map((p) => p.type)).toEqual(["thinking", "toolCall"]);
+		const below = await pi.request(convo(14, 4000, 400), ctx);
+		expect(typesOf(below, 0)).toEqual(["thinking", "toolCall"]);
 		expect(masks).toHaveLength(0);
 
-		// 15 turns at 6,000 tokens: mask until about 3,000 tokens remain. Each turn saves ~970.
-		const msgs = convo(15, 6000);
+		// 15 turns: 6,000 tokens at the last reply plus its 500-token result. Thinking goes from the
+		// 12 turns older than the newest 3 (100 tokens each), leaving 5,300; then 5 results of 470
+		// tokens each bring the estimate under 3,000.
+		const msgs = convo(15, 6000, 400);
 		const out = await pi.request(msgs, ctx);
-		expect(masks.map((m) => m.boundary)).toEqual([4]);
-		expect(masks[0]?.reason).toBe("fill");
-		expect(masks[0]?.thinking).toBe(2000);
-		expect(masks[0]?.saved).toBeGreaterThan(2000);
-		expect(partsOf(out[7]).map((p) => p.type)).toEqual(["toolCall"]); // turn 3 stripped
-		expect(partsOf(out[9]).map((p) => p.type)).toEqual(["thinking", "toolCall"]); // turn 4 kept
+		expect(masks).toEqual([{ masked: 5, saved: 3550, thinking: 1200 }]);
+		expect(typesOf(out, 11)).toEqual(["toolCall"]);
+		expect(typesOf(out, 12)).toEqual(["thinking", "toolCall"]);
+		for (const turn of [0, 1, 2, 3, 4]) expect(resultText(out, turn)).toMatch(/^\[Output hidden/);
+		expect(resultText(out, 5)).toMatch(/^r+$/);
+		expect(partsOf(msgs[1]).length).toBe(2); // input not mutated
 
-		// The same request again (its usage still predates the batch): the boundary stays.
+		// The same request again (its usage still predates the batch): nothing more is masked.
 		const again = await pi.request(msgs, ctx);
 		expect(masks).toHaveLength(1);
 		expect(JSON.stringify(again)).toBe(JSON.stringify(out));
 
-		// One more reply, now well under the start fraction: still the same boundary.
-		const later = await pi.request(convo(16, 3500), ctx);
-		expect(partsOf(later[7]).map((p) => p.type)).toEqual(["toolCall"]); // turn 3 still stripped
-		expect(partsOf(later[9]).map((p) => p.type)).toEqual(["thinking", "toolCall"]); // turn 4 still kept
+		// One more reply, now well under the start fraction: the same results and thinking are gone.
+		const later = await pi.request(convo(16, 3500, 400), ctx);
+		for (const turn of [0, 1, 2, 3, 4]) expect(resultText(later, turn)).toMatch(/^\[Output hidden/);
+		expect(resultText(later, 5)).toMatch(/^r+$/);
+		expect(typesOf(later, 11)).toEqual(["toolCall"]);
+		expect(typesOf(later, 12)).toEqual(["thinking", "toolCall"]);
 		expect(masks).toHaveLength(1);
 	});
 
-	/** A session with Masking by Fill and no Anchor, and the boundary of each Masking batch so far. */
-	const fillSession = async (masking: Record<string, unknown> = {}) => {
-		const pi = fakePi();
-		const bus = new EventBus();
-		const boundaries: number[] = [];
-		bus.on("mask", (e) => boundaries.push(e.boundary));
-		const settings = mergeSettings(DEFAULT_SETTINGS, { ...NO_SAVES, anchor: { enabled: false }, masking });
-		registerRequestRewrite(pi.api, settings, bus);
-		await pi.emit("session_start", { reason: "startup" }, ctx);
-		return { pi, boundaries };
-	};
-
 	it("waits batchTurns turns between batches while Fill stays above the start", async () => {
-		const { pi, boundaries } = await fillSession();
-		// The kept turns hold most of the tokens, so every Request is still 60% full after a batch.
-		for (let turns = 15; turns <= 19; turns++) await pi.request(convo(turns, 6000), ctx);
-		expect(boundaries).toEqual([4]);
-		// Five turns after the first batch, the next one masks four more turns at once.
-		await pi.request(convo(20, 6000), ctx);
-		expect(boundaries).toEqual([4, 8]);
+		const { pi, masks } = await session();
+		for (let turns = 15; turns <= 19; turns++) await pi.request(convo(turns, 6000, 400), ctx);
+		expect(masks.map((m) => m.masked)).toEqual([5]);
+		// Five turns after the first batch, the next one masks seven more results at once.
+		await pi.request(convo(20, 6000, 400), ctx);
+		expect(masks.map((m) => m.masked)).toEqual([5, 7]);
 	});
 
 	it("skips a batch that would save less than minSavingFraction of the window", async () => {
-		const { pi, boundaries } = await fillSession({ batchTurns: 1 });
-		await pi.request(convo(15, 9000), ctx);
-		expect(boundaries).toEqual([5]); // every turn older than the last 10
-		// One more old turn would save about 970 tokens, under 10% of the 10,000-token window.
-		await pi.request(convo(16, 6000), ctx);
-		expect(boundaries).toEqual([5]);
+		const { pi, masks } = await session({ batchTurns: 1 });
+		await pi.request(convo(15, 9900, 400), ctx);
+		expect(masks.map((m) => m.masked)).toEqual([12]); // every result older than the newest 3 turns
+		// One more old turn would save about 570 tokens, under 10% of the 10,000-token window.
+		await pi.request(convo(16, 6000, 400), ctx);
+		expect(masks).toHaveLength(1);
 		// Two old turns together are worth a batch.
-		await pi.request(convo(17, 6000), ctx);
-		expect(boundaries).toEqual([5, 7]);
+		await pi.request(convo(17, 6000, 400), ctx);
+		expect(masks.map((m) => m.masked)).toEqual([12, 2]);
 	});
 
-	it("keeps the turn-count trigger when asked", async () => {
-		const pi = fakePi();
-		const settings = mergeSettings(DEFAULT_SETTINGS, {
-			masking: { trigger: "turns", stripThinking: false },
-			...NO_SAVES,
-			anchor: { enabled: false },
+	/** A conversation whose Turn `i` reads a result of `sizes[i]` characters, with no thinking. */
+	const sized = (sizes: number[], promptTokens: number): Msg[] => {
+		const msgs = convo(sizes.length, promptTokens, 0);
+		sizes.forEach((n, i) => {
+			(msgs[2 + 2 * i] as Msg).content = [{ type: "text", text: "r".repeat(n) }];
 		});
-		registerRequestRewrite(pi.api, settings, new EventBus());
-		const out = await pi.request(convo(15, 1000), ctx);
-		expect(partsOf(out[2])[0]?.text).toMatch(/^\[Output hidden/);
-		expect(partsOf(out[1]).map((p) => p.type)).toEqual(["thinking", "toolCall"]);
+		return msgs;
+	};
+	const resultText = (out: Msg[], turn: number) => partsOf(out[2 + 2 * turn])[0]?.text ?? "";
+
+	it("masks the largest results first, however recent, and leaves smaller older ones whole", async () => {
+		const { pi, masks } = await session();
+
+		// Three large results in a row arrive in Turns 2 to 4 of 8, and Fill is at 60%.
+		// Masking Turn 3 (about 1,970 tokens) then Turn 4 (about 1,470) brings 6,000 under 3,000.
+		const out = await pi.request(sized([400, 400, 4000, 8000, 6000, 400, 400, 400], 6000), ctx);
+		expect(resultText(out, 3)).toMatch(/^\[Output hidden/);
+		expect(resultText(out, 4)).toMatch(/^\[Output hidden/);
+		for (const turn of [0, 1, 2, 5, 6, 7]) expect(resultText(out, turn)).toMatch(/^r+$/);
+		expect(masks).toEqual([{ masked: 2, saved: 3440 }]);
+	});
+
+	it("keeps Fill under the Handoff threshold through a run of Cap-sized results", async () => {
+		const { pi, masks } = await session();
+		// Five small reads, four results in a row at the Cap (15% of the window each), then small reads.
+		const sizes = [400, 400, 400, 400, 400, 6000, 6000, 6000, 6000, 400, 400, 400];
+		let transcript: Msg[] = [{ role: "user", content: "Fix the bug in parser.py" }];
+		let peak = 0;
+		for (const [turn, size] of sizes.entries()) {
+			const sent = await pi.request(transcript, ctx);
+			// The model's reply to that Request: its usage counts what was sent, plus 2,000 tokens for
+			// the system prompt and tool definitions.
+			const input = 2000 + Math.ceil(sent.reduce((n, m) => n + messageChars(m), 0) / 4);
+			peak = Math.max(peak, input);
+			transcript = [
+				...transcript,
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: `c${turn}`, name: "read", arguments: { path: `f${turn}` } }],
+					usage: { input, output: 20, cacheRead: 0 },
+				},
+				{
+					role: "toolResult",
+					toolCallId: `c${turn}`,
+					toolName: "read",
+					content: [{ type: "text", text: "r".repeat(size) }],
+				},
+			];
+		}
+		expect(masks.length).toBeGreaterThan(0);
+		// Unmasked, the four results alone are 60% of the window and the Request passes 80%.
+		expect(peak).toBeLessThan(0.75 * WINDOW);
+	});
+
+	it("never masks a result the model has not replied to, nor one in the newest keepTurns turns", async () => {
+		// With no turns kept, only the result after the last reply is out of reach.
+		const none = await session({ keepTurns: 0, minSavingFraction: 0 });
+		const a = await none.pi.request(sized([400, 3000, 400, 9000], 6000), ctx);
+		expect(resultText(a, 3)).toMatch(/^r+$/);
+		for (const turn of [0, 1, 2]) expect(resultText(a, turn)).toMatch(/^\[Output hidden/);
+
+		// By default the newest 3 turns are kept, however large their results.
+		const kept = await session({ minSavingFraction: 0 });
+		const b = await kept.pi.request(sized([400, 3000, 9000, 9000, 9000], 6000), ctx);
+		for (const turn of [2, 3, 4]) expect(resultText(b, turn)).toMatch(/^r+$/);
+		expect(resultText(b, 1)).toMatch(/^\[Output hidden/);
 	});
 
 	it("unloads idle tools at the turn before a fill batch", async () => {
@@ -294,6 +315,20 @@ describe("append-only anchor", () => {
 		expect(partsOf(fourth[10])[0]?.text).toMatch(/^r+$/); // turn 4
 		expect(anchorOf(fourth[8])).toBeUndefined();
 		expect(anchorOf(fourth.at(-1))).toContain("[>] fix");
+	});
+
+	it("places a new anchor when a Masking batch drops the newest copy", async () => {
+		const { pi } = setup({ masking: { startFraction: 0.62 } });
+		const first = await pi.request(convo(4, 4500), ctx);
+		const placed = anchorOf(first[8]);
+		expect(placed).toBeDefined();
+
+		// Five turns later a batch strips thinking up to turn 6, which drops the copy in turn 3. The
+		// text is unchanged and fewer than refreshTurns turns have passed, but the Request would
+		// otherwise carry no Anchor at all.
+		const out = await pi.request(convo(9, 6300), ctx);
+		expect(anchorOf(out[8])).toBeUndefined();
+		expect(anchorOf(out.at(-1))).toBe(placed);
 	});
 
 	it("refreshes an unchanged anchor after refreshTurns, and clips a long task", async () => {

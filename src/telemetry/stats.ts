@@ -34,8 +34,8 @@ export interface SessionSummary {
 	searches: number;
 	/** Tools the catalog loaded this session, in order. */
 	loaded: string[];
-	/** Masking batches, and the latest batch's hidden outputs and estimated tokens saved per request. */
-	masking: { batches: number; hidden: number; saved: number };
+	/** Masking batches, the results they masked and the estimated tokens they saved per request. */
+	masking: { batches: number; masked: number; saved: number };
 	/** Tools unloaded after sitting idle, in order. */
 	unloaded: string[];
 	/** Tool results cut to the output cap, and the estimated tokens removed. */
@@ -122,7 +122,11 @@ export function summarizeSession(records: readonly TelemetryRecord[], session: s
 			.sort((a, b) => b.tokens - a.tokens),
 		searches: searches.length,
 		loaded: searches.flatMap((t) => t.loaded ?? []),
-		masking: { batches: masks.length, hidden: masks.at(-1)?.hidden ?? 0, saved: masks.at(-1)?.saved ?? 0 },
+		masking: {
+			batches: masks.length,
+			masked: masks.reduce((n, m) => n + m.masked, 0),
+			saved: masks.reduce((n, m) => n + m.saved, 0),
+		},
 		unloaded: unloads.flatMap((u) => u.tools),
 		capped: {
 			count: caps.length,
@@ -192,7 +196,7 @@ export function formatSummary(s: SessionSummary): string {
 	}
 	if (s.masking.batches > 0) {
 		lines.push(
-			`Masking: ${s.masking.batches} batches, ${s.masking.hidden} outputs hidden, about ${s.masking.saved} tokens saved per request`,
+			`Masking: ${s.masking.batches} batches, ${s.masking.masked} results masked, about ${s.masking.saved} tokens saved per request`,
 		);
 	}
 	if (s.unloaded.length > 0) lines.push(`Unloaded when idle: ${s.unloaded.join(", ")}`);

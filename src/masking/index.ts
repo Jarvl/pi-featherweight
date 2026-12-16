@@ -3,14 +3,14 @@
  * sent: pi's session file keeps every output whole, so /tree and resume are unaffected.
  */
 
-import { type BudgetContext, tokenBudget, tokensForChars } from "../budget/index.ts";
+import { type BudgetContext, tokenBudget } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
 import { contextTokens } from "../fill.ts";
 import type { OutputStore } from "../outputs/index.ts";
 import { type Settings, settingsForModel } from "../settings.ts";
 import { CATALOG_TOOL_NAME } from "../tools/catalog.ts";
 import type { Message } from "../transcript.ts";
-import { maskBoundary, maskMessages, planBoundary, savingsByTurn } from "./mask.ts";
+import { type BatchPlan, maskMessages, planBatch } from "./mask.ts";
 
 /** Turns kept whole for the active model. */
 function keepTurnsFor(settings: Settings, modelId: string | undefined): number {
@@ -24,14 +24,17 @@ export interface EndedTurn {
 }
 
 export interface Masking {
-	/** The Masking boundary: tool results of Turns before this index are replaced. */
-	readonly boundary: number;
+	/**
+	 * The Turn index before which thinking is stripped. Every masked result belongs to a Turn
+	 * before it. It moves only in a Masking batch.
+	 */
+	readonly thinkingBefore: number;
 	/** Starts over, as at the start of a session or after a Handoff. */
 	reset(): void;
 	/**
-	 * A copy of `messages` with the results of older Turns replaced by Placeholders, or undefined
-	 * when nothing changes. Moves the Masking boundary when a Masking batch is due and reports
-	 * each Masking batch once.
+	 * A copy of `messages` with the masked results replaced by Placeholders and older thinking
+	 * stripped, or undefined when nothing changes. Starts a Masking batch when one is due and
+	 * reports it.
 	 */
 	apply<M extends Message>(messages: readonly M[], turns: number, ctx: BudgetContext): M[] | undefined;
 	/**
@@ -43,98 +46,80 @@ export interface Masking {
 
 export function createMasking(settings: Settings, bus: EventBus, store: OutputStore): Masking {
 	const cfg = settings.masking;
-	const keepTools = new Set([CATALOG_TOOL_NAME]);
-	let boundary = 0;
-	/** Turns in the Request when the Masking boundary last moved (fill trigger). */
-	let movedAt = -1;
+	const opts = {
+		minChars: cfg.minChars,
+		keepTools: new Set([CATALOG_TOOL_NAME]),
+		stripThinking: cfg.stripThinking,
+	};
+	/** The masked results. It grows only in a Masking batch. */
+	let masked = new Set<string>();
+	let thinkingBefore = 0;
+	/** Turns in the Request of the last Masking batch. */
+	let batchAt = -1;
 	/** The Transcript of the latest Request, from which the next one is predicted. */
 	let latest: readonly Message[] = [];
-	/** The Masking boundary of the last Masking batch reported. */
-	let reported = 0;
 
 	// Without a saved copy the Placeholder simply omits the path.
 	const save = (toolCallId: string, text: string) => store.save({ kind: "sent", toolCallId }, text);
 
-	const optionsFor = (ctx: BudgetContext) => ({
-		keepTurns: keepTurnsFor(settings, ctx.model?.id),
-		batchTurns: cfg.batchTurns,
-		minChars: cfg.minChars,
-		keepTools,
-		stripThinking: cfg.stripThinking,
-	});
-
 	/**
-	 * Where a fill-based Masking batch would move the Masking boundary for the Request built from
-	 * `messages`, which holds `turns` Turns. It is the current boundary when no batch is due.
+	 * The Masking batch due for the Request built from `messages`, which holds `turns` Turns.
 	 *
 	 * Every batch makes the server read most of the Request again, so two rules keep batches rare
-	 * when Fill stays above the start however much is masked (the kept Turns hold the tokens):
-	 * batches are at least `batchTurns` Turns apart, and one that would save less than
-	 * `minSavingFraction` of the Window is skipped until more Turns have aged.
+	 * when Fill stays above the start however much is masked: batches are at least `batchTurns`
+	 * Turns apart, and one that would save less than `minSavingFraction` of the Window is skipped
+	 * until more can be removed.
 	 */
-	const planned = (messages: readonly Message[], turns: number, ctx: BudgetContext): number => {
-		if (movedAt >= 0 && turns - movedAt < Math.max(1, cfg.batchTurns)) return boundary;
-		const opts = optionsFor(ctx);
+	const planned = (
+		messages: readonly Message[],
+		turns: number,
+		ctx: BudgetContext,
+	): BatchPlan | undefined => {
+		if (batchAt >= 0 && turns - batchAt < Math.max(1, cfg.batchTurns)) return undefined;
 		const window = tokenBudget(settings, ctx).window;
-		return planBoundary({
-			current: boundary,
-			assistantTurns: turns,
-			keepTurns: opts.keepTurns,
+		return planBatch(messages, {
+			state: { masked, thinkingBefore },
+			keepTurns: keepTurnsFor(settings, ctx.model?.id),
 			tokens: contextTokens(messages),
 			window,
 			start: cfg.startFraction,
 			target: cfg.targetFraction,
-			savings: savingsByTurn(messages, opts),
 			minSaving: cfg.minSavingFraction * window,
+			opts,
 		});
 	};
 
 	return {
-		get boundary() {
-			return boundary;
+		get thinkingBefore() {
+			return thinkingBefore;
 		},
 		reset() {
-			boundary = 0;
-			movedAt = -1;
-			reported = 0;
+			masked = new Set();
+			thinkingBefore = 0;
+			batchAt = -1;
 			latest = [];
 		},
 		apply(messages, turns, ctx) {
-			const opts = optionsFor(ctx);
-			const fill = cfg.trigger === "fill";
-			if (fill) {
-				latest = messages;
-				const next = planned(messages, turns, ctx);
-				if (next > boundary) {
-					boundary = next;
-					movedAt = turns;
-				}
+			latest = messages;
+			const batch = planned(messages, turns, ctx);
+			if (batch) {
+				for (const key of batch.results) masked.add(key);
+				thinkingBefore = batch.thinkingBefore;
+				batchAt = turns;
 			}
-			const result = maskMessages(messages, fill ? { ...opts, boundary } : opts, save);
-			if (!fill) boundary = result.boundary;
-			// A Masking boundary that moved back (a model with a larger keepTurns) is reported afresh.
-			if (result.boundary < reported) reported = 0;
-			if (result.boundary > reported) {
-				reported = result.boundary;
+			const result = maskMessages(messages, { masked, thinkingBefore }, cfg.stripThinking, save);
+			if (batch)
 				bus.emit("mask", {
-					boundary: result.boundary,
-					hidden: result.hidden.length,
-					saved: tokensForChars(result.hidden.reduce((n, h) => n + h.savedChars, result.thinkingChars)),
-					thinking: result.thinkingChars ? tokensForChars(result.thinkingChars) : undefined,
-					reason: fill ? "fill" : "turns",
+					masked: batch.results.length,
+					saved: batch.saved,
+					thinking: batch.thinking || undefined,
 				});
-			}
 			return result.changed ? result.messages : undefined;
 		},
 		willStartBatch(turns, ended, ctx) {
-			const next = turns + 1;
-			if (cfg.trigger === "fill") {
-				// The next Request is the latest one plus this reply and its tool results.
-				const tail = [ended.message, ...(ended.toolResults ?? [])].filter(Boolean) as Message[];
-				return planned([...latest, ...tail], next, ctx) > boundary;
-			}
-			const keep = keepTurnsFor(settings, ctx.model?.id);
-			return maskBoundary(next, keep, cfg.batchTurns) > maskBoundary(turns, keep, cfg.batchTurns);
+			// The next Request is the latest one plus this reply and its tool results.
+			const tail = [ended.message, ...(ended.toolResults ?? [])].filter(Boolean) as Message[];
+			return planned([...latest, ...tail], turns + 1, ctx) !== undefined;
 		},
 	};
 }

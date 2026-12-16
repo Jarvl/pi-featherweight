@@ -1,46 +1,37 @@
 /**
- * Observation masking: hide old tool output behind a one-line placeholder.
+ * Masking: replace tool results the model has already replied to with a one-line Placeholder,
+ * largest first, and strip the thinking of older Turns.
  *
- * Which turns are masked depends only on how many assistant turns the context holds, so the
- * masked prefix is identical on every call between batches and after a resume. A "turn" is one
- * assistant message; a tool result belongs to the assistant message that called it.
+ * What is masked changes only in a Masking batch (see `planBatch`), so the Request is identical
+ * from one batch to the next. A "turn" is one assistant message; a tool result belongs to the
+ * assistant message that called it.
  */
 
 import { tokensForChars } from "../budget/index.ts";
 import { isPlaceholder, type Message, PLACEHOLDER_START, textOf, turnCount } from "../transcript.ts";
 
 export interface MaskOptions {
-	keepTurns: number;
-	batchTurns: number;
 	minChars: number;
 	/** Tool names whose results are never masked. */
 	keepTools: ReadonlySet<string>;
-	/** Also drop the thinking of masked turns. */
+	/** Also drop the thinking of Turns before `MaskState.thinkingBefore`. */
 	stripThinking?: boolean;
-	/**
-	 * Mask turns before this index instead of the turn-count boundary. Fill-based masking picks
-	 * it (see `planBoundary`).
-	 */
-	boundary?: number;
+}
+
+/** What is masked between two Masking batches. */
+export interface MaskState {
+	/** The masked tool results, by `resultKey`. */
+	masked: ReadonlySet<string>;
+	/** Thinking is stripped from Turns before this index. */
+	thinkingBefore: number;
 }
 
 /**
- * Tool results owned by assistant turns before this index are masked. It advances in steps of
- * `batchTurns` once more than `keepTurns` turns exist.
+ * What identifies the tool result at `index` of the Transcript across Requests: its tool call
+ * id, or its position, which stays the same until a Handoff starts Masking over.
  */
-export function maskBoundary(assistantTurns: number, keepTurns: number, batchTurns: number): number {
-	const old = assistantTurns - Math.max(0, keepTurns);
-	if (old <= 0) return 0;
-	const step = Math.max(1, batchTurns);
-	return Math.floor(old / step) * step;
-}
-
-export interface HiddenOutput {
-	toolCallId: string;
-	toolName: string;
-	text: string;
-	/** Characters removed from the context (original text minus placeholder). */
-	savedChars: number;
+export function resultKey(message: Message, index: number): string {
+	return message.toolCallId ?? `message${index}`;
 }
 
 /** A tool result's text and how many images it carries. */
@@ -69,99 +60,125 @@ export function placeholder(
 	return `${start} (${what}).${where}]`;
 }
 
+/** The characters of thinking an assistant message carries. */
+function thinkingChars(message: Message): number {
+	if (!Array.isArray(message.content)) return 0;
+	let n = 0;
+	for (const p of message.content as { type?: string; thinking?: unknown }[])
+		if (p?.type === "thinking" && typeof p.thinking === "string") n += p.thinking.length;
+	return n;
+}
+
 /**
- * Returns a copy of `messages` with old tool output replaced, or `changed: false` when nothing
- * qualifies. `save` stores the full text and returns where it went.
+ * Returns a copy of `messages` with the results in `state.masked` replaced by Placeholders and,
+ * with `stripThinking`, the thinking of Turns before `state.thinkingBefore` dropped, or
+ * `changed: false` when nothing is. `save` stores the full text and returns where it went.
  */
 export function maskMessages<M extends Message>(
 	messages: readonly M[],
-	opts: MaskOptions,
+	state: MaskState,
+	stripThinking: boolean,
 	save: (toolCallId: string, text: string) => string | undefined,
-): { messages: M[]; changed: boolean; boundary: number; hidden: HiddenOutput[]; thinkingChars: number } {
-	const boundary = opts.boundary ?? maskBoundary(turnCount(messages), opts.keepTurns, opts.batchTurns);
-	const hidden: HiddenOutput[] = [];
-	let thinkingChars = 0;
-	if (boundary === 0) return { messages: [...messages], changed: false, boundary, hidden, thinkingChars };
+): { messages: M[]; changed: boolean } {
+	if (state.masked.size === 0 && state.thinkingBefore <= 0)
+		return { messages: [...messages], changed: false };
 
+	let changed = false;
 	let turn = -1;
-	const out = messages.map((m) => {
+	const out = messages.map((m, i) => {
 		if (m.role === "assistant") {
 			turn++;
-			if (!opts.stripThinking || turn >= boundary || !Array.isArray(m.content)) return m;
-			const parts = m.content as { type?: string; thinking?: unknown }[];
+			if (!stripThinking || turn >= state.thinkingBefore || !Array.isArray(m.content)) return m;
+			const parts = m.content as { type?: string }[];
 			const kept = parts.filter((p) => p?.type !== "thinking");
 			if (kept.length === parts.length) return m;
-			for (const p of parts)
-				if (p?.type === "thinking" && typeof p.thinking === "string") thinkingChars += p.thinking.length;
+			changed = true;
 			return { ...m, content: kept };
 		}
-		if (m.role !== "toolResult" || turn < 0 || turn >= boundary) return m;
-		const toolName = m.toolName ?? "tool";
-		if (opts.keepTools.has(toolName)) return m;
+		if (m.role !== "toolResult" || turn < 0) return m;
+		const key = resultKey(m, i);
+		if (!state.masked.has(key)) return m;
 		const { text, images } = resultText(m.content);
-		if (text.length < opts.minChars && images === 0) return m;
-		const id = m.toolCallId ?? `turn${turn}`;
-		const note = placeholder(text, images, text ? save(id, text) : undefined, Boolean(m.isError));
-		hidden.push({ toolCallId: id, toolName, text, savedChars: Math.max(0, text.length - note.length) });
+		const note = placeholder(text, images, text ? save(key, text) : undefined, Boolean(m.isError));
+		changed = true;
 		return { ...m, content: [{ type: "text", text: note }] };
 	});
-	return { messages: out, changed: hidden.length > 0 || thinkingChars > 0, boundary, hidden, thinkingChars };
+	return { messages: out, changed };
 }
 
+/** What one Masking batch adds to the `MaskState`. */
+export interface BatchPlan {
+	/** The results the batch masks, by `resultKey`, largest first. */
+	results: string[];
+	/** Where `MaskState.thinkingBefore` moves to. */
+	thinkingBefore: number;
+	/** Estimated tokens the batch removes, the thinking it strips included. */
+	saved: number;
+	/** Estimated tokens of thinking the batch strips. */
+	thinking: number;
+}
+
+/** A Placeholder's rough length, taken off a result's size when estimating what masking it saves. */
+const PLACEHOLDER_CHARS = 120;
+
 /**
- * Tokens that masking turns `from` to `to` (exclusive) would remove: their maskable tool output
- * and, with `stripThinking`, their thinking, estimated from characters.
+ * The Masking batch due for the Request built from `messages`, or undefined when none is.
+ *
+ * A batch is due when the context is past `start` of the window. It strips the thinking of
+ * every Turn older than the newest `keepTurns`, then masks results, largest first, until the
+ * context is estimated at `target` of the window or no candidate is left. A candidate is a
+ * result the model has replied to (an assistant message follows it) that is outside the newest
+ * `keepTurns` Turns, at least `minChars` long and not from a `keepTools` tool. A batch that
+ * would remove fewer than `minSaving` tokens is not worth the prompt rebuild it causes.
  */
-export function savingsByTurn(messages: readonly Message[], opts: MaskOptions): number[] {
-	// Characters are summed per Turn and rounded once, so a Turn's estimate is off by under a token.
-	const out: number[] = [];
+export function planBatch(
+	messages: readonly Message[],
+	args: {
+		state: MaskState;
+		keepTurns: number;
+		tokens: number;
+		window: number;
+		start: number;
+		target: number;
+		minSaving?: number;
+		opts: MaskOptions;
+	},
+): BatchPlan | undefined {
+	const { state, opts } = args;
+	if (args.tokens < args.start * args.window) return undefined;
+	const aged = turnCount(messages) - Math.max(0, args.keepTurns);
+	const thinkingBefore = Math.max(state.thinkingBefore, aged);
+	const lastReply = messages.map((m) => m.role).lastIndexOf("assistant");
+
+	let thinking = 0;
+	const candidates: { key: string; chars: number }[] = [];
 	let turn = -1;
-	for (const m of messages) {
+	messages.forEach((m, i) => {
 		if (m.role === "assistant") {
 			turn++;
-			out[turn] = 0;
-			if (opts.stripThinking && Array.isArray(m.content))
-				for (const p of m.content as { type?: string; thinking?: unknown }[])
-					if (p?.type === "thinking" && typeof p.thinking === "string") out[turn] += p.thinking.length;
-			continue;
+			if (opts.stripThinking && turn >= state.thinkingBefore && turn < thinkingBefore)
+				thinking += thinkingChars(m);
+			return;
 		}
-		if (m.role !== "toolResult" || turn < 0) continue;
-		if (opts.keepTools.has(m.toolName ?? "tool")) continue;
+		if (m.role !== "toolResult" || turn < 0 || turn >= aged || i > lastReply) return;
+		const key = resultKey(m, i);
+		if (state.masked.has(key) || opts.keepTools.has(m.toolName ?? "tool")) return;
 		const { text, images } = resultText(m.content);
-		if (isPlaceholder(text) || (text.length < opts.minChars && images === 0)) continue;
-		out[turn] += Math.max(0, text.length - 120);
-	}
-	return out.map(tokensForChars);
-}
+		if (isPlaceholder(text) || (text.length < opts.minChars && images === 0)) return;
+		candidates.push({ key, chars: Math.max(0, text.length - PLACEHOLDER_CHARS) });
+	});
+	// The sort is stable, so of two results the same size the older one goes first.
+	candidates.sort((a, b) => b.chars - a.chars);
 
-/**
- * The boundary fill-based masking should move to, or `current` when no batch is due.
- *
- * A batch is due when the context is past `start` of the window and turns older than
- * `keepTurns` are still unmasked. It masks the fewest turns that bring the context down to
- * `target`, or every old turn if that is not enough. A batch that would remove fewer than
- * `minSaving` tokens is not worth the prompt rebuild it causes, so the boundary stays.
- */
-export function planBoundary(args: {
-	current: number;
-	assistantTurns: number;
-	keepTurns: number;
-	tokens: number;
-	window: number;
-	start: number;
-	target: number;
-	savings: readonly number[];
-	minSaving?: number;
-}): number {
-	const max = Math.max(0, args.assistantTurns - Math.max(0, args.keepTurns));
-	if (max <= args.current || args.tokens < args.start * args.window) return args.current;
 	const goal = args.target * args.window;
-	let tokens = args.tokens;
-	let b = args.current;
-	while (b < max && tokens > goal) {
-		tokens -= args.savings[b] ?? 0;
-		b++;
+	const results: string[] = [];
+	let chars = thinking;
+	for (const c of candidates) {
+		if (args.tokens - tokensForChars(chars) <= goal) break;
+		results.push(c.key);
+		chars += c.chars;
 	}
-	if (args.tokens - tokens < (args.minSaving ?? 0)) return args.current;
-	return b;
+	const saved = tokensForChars(chars);
+	if (saved <= 0 || saved < (args.minSaving ?? 0)) return undefined;
+	return { results, thinkingBefore, saved, thinking: tokensForChars(thinking) };
 }
