@@ -84,6 +84,8 @@ describe("fill-based masking", () => {
 		expect(planBoundary({ ...base, tokens: 5000, savings })).toBe(4); // 5,000 - 4 x 500 = 3,000
 		expect(planBoundary({ ...base, tokens: 9000, savings })).toBe(10); // capped at turn 10
 		expect(planBoundary({ ...base, current: 10, tokens: 9000, savings })).toBe(10); // nothing left
+		expect(planBoundary({ ...base, tokens: 5000, savings, minSaving: 2000 })).toBe(4); // saves 2,000
+		expect(planBoundary({ ...base, tokens: 5000, savings, minSaving: 2001 })).toBe(0); // not worth it
 	});
 
 	it("counts thinking and long outputs as savings, and strips thinking of masked turns", () => {
@@ -142,6 +144,40 @@ describe("fill-based masking", () => {
 		expect(masks).toHaveLength(1);
 	});
 
+	/** A session with Masking by Fill and no Anchor, and the boundary of each Masking batch so far. */
+	const fillSession = async (masking: Record<string, unknown> = {}) => {
+		const pi = fakePi();
+		const bus = new EventBus();
+		const boundaries: number[] = [];
+		bus.on("mask", (e) => boundaries.push(e.boundary));
+		const settings = mergeSettings(DEFAULT_SETTINGS, { ...NO_SAVES, anchor: { enabled: false }, masking });
+		registerRequestRewrite(pi.api, settings, bus);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		return { pi, boundaries };
+	};
+
+	it("waits batchTurns turns between batches while Fill stays above the start", async () => {
+		const { pi, boundaries } = await fillSession();
+		// The kept turns hold most of the tokens, so every Request is still 60% full after a batch.
+		for (let turns = 15; turns <= 19; turns++) await pi.request(convo(turns, 6000), ctx);
+		expect(boundaries).toEqual([4]);
+		// Five turns after the first batch, the next one masks four more turns at once.
+		await pi.request(convo(20, 6000), ctx);
+		expect(boundaries).toEqual([4, 8]);
+	});
+
+	it("skips a batch that would save less than minSavingFraction of the window", async () => {
+		const { pi, boundaries } = await fillSession({ batchTurns: 1 });
+		await pi.request(convo(15, 9000), ctx);
+		expect(boundaries).toEqual([5]); // every turn older than the last 10
+		// One more old turn would save about 970 tokens, under 10% of the 10,000-token window.
+		await pi.request(convo(16, 6000), ctx);
+		expect(boundaries).toEqual([5]);
+		// Two old turns together are worth a batch.
+		await pi.request(convo(17, 6000), ctx);
+		expect(boundaries).toEqual([5, 7]);
+	});
+
 	it("keeps the turn-count trigger when asked", async () => {
 		const pi = fakePi();
 		const settings = mergeSettings(DEFAULT_SETTINGS, {
@@ -166,13 +202,14 @@ describe("fill-based masking", () => {
 		bus.on("unload", (e) => unloads.push(e.tools));
 		registerTools(pi.api, settings, bus, registerRequestRewrite(pi.api, settings, bus));
 		await pi.emit("session_start", { reason: "startup" }, ctx);
-		const turn = async (turns: number, tokens: number) => {
+		/** One Request holding `tokens`, then the end of its Turn, whose reply brings Fill to `after`. */
+		const turn = async (turns: number, tokens: number, after = tokens) => {
 			const msgs = convo(turns, tokens);
 			await pi.request(msgs, ctx);
 			await pi.emit(
 				"turn_end",
 				{
-					message: { role: "assistant", usage: { input: 0, output: 0, cacheRead: tokens } },
+					message: { role: "assistant", usage: { input: 0, output: 0, cacheRead: after } },
 					toolResults: [],
 				},
 				ctx,
@@ -181,9 +218,9 @@ describe("fill-based masking", () => {
 		await turn(1, 1000);
 		await pi.tools.get("tool_search")?.execute?.("id", { query: "query library docs" });
 		expect(pi.active()).toContain("mcp__docs__query");
-		for (let t = 2; t <= 14; t++) await turn(t, 2000);
+		for (let t = 2; t <= 13; t++) await turn(t, 2000);
 		expect(pi.active()).toContain("mcp__docs__query"); // idle, but no batch due
-		await turn(15, 6000); // the next request passes the start fraction
+		await turn(14, 2000, 6000); // the next request passes the start fraction
 		expect(pi.active()).not.toContain("mcp__docs__query");
 		expect(unloads).toEqual([["mcp__docs__query"]]);
 	});

@@ -5,7 +5,7 @@
 
 import { type BudgetContext, tokenBudget, tokensForChars } from "../budget/index.ts";
 import type { EventBus } from "../events.ts";
-import { contextTokens, type MessageLike } from "../fill.ts";
+import { contextTokens } from "../fill.ts";
 import type { OutputStore } from "../outputs/index.ts";
 import { type Settings, settingsForModel } from "../settings.ts";
 import { CATALOG_TOOL_NAME } from "../tools/catalog.ts";
@@ -47,21 +47,46 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 	let boundary = 0;
 	/** Turns in the Request when the Masking boundary last moved (fill trigger). */
 	let movedAt = -1;
+	/** The Transcript of the latest Request, from which the next one is predicted. */
+	let latest: readonly Message[] = [];
 	/** The Masking boundary of the last Masking batch reported. */
 	let reported = 0;
 
 	// Without a saved copy the Placeholder simply omits the path.
 	const save = (toolCallId: string, text: string) => store.save({ kind: "sent", toolCallId }, text);
 
+	const optionsFor = (ctx: BudgetContext) => ({
+		keepTurns: keepTurnsFor(settings, ctx.model?.id),
+		batchTurns: cfg.batchTurns,
+		minChars: cfg.minChars,
+		keepTools,
+		stripThinking: cfg.stripThinking,
+	});
+
 	/**
-	 * Whether a fill-based Masking batch is due for a Request with `turns` Turns that holds about `tokens`
-	 * tokens. Usage recorded before the last move still counts the replaced text, so the Masking boundary
-	 * moves at most once per new reply.
+	 * Where a fill-based Masking batch would move the Masking boundary for the Request built from
+	 * `messages`, which holds `turns` Turns. It is the current boundary when no batch is due.
+	 *
+	 * Every batch makes the server read most of the Request again, so two rules keep batches rare
+	 * when Fill stays above the start however much is masked (the kept Turns hold the tokens):
+	 * batches are at least `batchTurns` Turns apart, and one that would save less than
+	 * `minSavingFraction` of the Window is skipped until more Turns have aged.
 	 */
-	const due = (ctx: BudgetContext, turns: number, tokens: number): boolean => {
-		if (turns <= movedAt) return false;
-		const max = turns - Math.max(0, keepTurnsFor(settings, ctx.model?.id));
-		return max > boundary && tokens >= cfg.startFraction * tokenBudget(settings, ctx).window;
+	const planned = (messages: readonly Message[], turns: number, ctx: BudgetContext): number => {
+		if (movedAt >= 0 && turns - movedAt < Math.max(1, cfg.batchTurns)) return boundary;
+		const opts = optionsFor(ctx);
+		const window = tokenBudget(settings, ctx).window;
+		return planBoundary({
+			current: boundary,
+			assistantTurns: turns,
+			keepTurns: opts.keepTurns,
+			tokens: contextTokens(messages),
+			window,
+			start: cfg.startFraction,
+			target: cfg.targetFraction,
+			savings: savingsByTurn(messages, opts),
+			minSaving: cfg.minSavingFraction * window,
+		});
 	};
 
 	return {
@@ -72,30 +97,16 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 			boundary = 0;
 			movedAt = -1;
 			reported = 0;
+			latest = [];
 		},
 		apply(messages, turns, ctx) {
-			const keepTurns = keepTurnsFor(settings, ctx.model?.id);
-			const opts = {
-				keepTurns,
-				batchTurns: cfg.batchTurns,
-				minChars: cfg.minChars,
-				keepTools,
-				stripThinking: cfg.stripThinking,
-			};
+			const opts = optionsFor(ctx);
 			const fill = cfg.trigger === "fill";
 			if (fill) {
-				const tokens = contextTokens(messages);
-				if (due(ctx, turns, tokens)) {
-					boundary = planBoundary({
-						current: boundary,
-						assistantTurns: turns,
-						keepTurns,
-						tokens,
-						window: tokenBudget(settings, ctx).window,
-						start: cfg.startFraction,
-						target: cfg.targetFraction,
-						savings: savingsByTurn(messages, opts),
-					});
+				latest = messages;
+				const next = planned(messages, turns, ctx);
+				if (next > boundary) {
+					boundary = next;
 					movedAt = turns;
 				}
 			}
@@ -118,9 +129,9 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 		willStartBatch(turns, ended, ctx) {
 			const next = turns + 1;
 			if (cfg.trigger === "fill") {
-				// The next Request ends with this reply and its tool results.
-				const tail = [ended.message, ...(ended.toolResults ?? [])].filter(Boolean) as MessageLike[];
-				return due(ctx, next, contextTokens(tail));
+				// The next Request is the latest one plus this reply and its tool results.
+				const tail = [ended.message, ...(ended.toolResults ?? [])].filter(Boolean) as Message[];
+				return planned([...latest, ...tail], next, ctx) > boundary;
 			}
 			const keep = keepTurnsFor(settings, ctx.model?.id);
 			return maskBoundary(next, keep, cfg.batchTurns) > maskBoundary(turns, keep, cfg.batchTurns);
