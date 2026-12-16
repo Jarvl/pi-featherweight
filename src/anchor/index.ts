@@ -45,6 +45,17 @@ export class AnchorPlacements {
 	}
 
 	/**
+	 * Forgets the copies owned by turns before `thinkingBefore`, which `apply` leaves out. When
+	 * that was every copy, the next `offer` places one whatever its text, so a Request past the
+	 * fill level is not left without an Anchor.
+	 */
+	dropBefore(thinkingBefore: number): void {
+		if (this.placed.size === 0) return;
+		for (const [id, p] of this.placed) if (p.turn < thinkingBefore) this.placed.delete(id);
+		if (this.placed.size === 0) this.clear();
+	}
+
+	/**
 	 * Places `text` after the result `id` when it differs from the last anchor or `refreshTurns`
 	 * turns have passed since it. Returns whether it was placed.
 	 */
@@ -57,19 +68,14 @@ export class AnchorPlacements {
 		return true;
 	}
 
-	/**
-	 * A copy of `messages` with every placed anchor appended to its tool result, skipping results
-	 * owned by turns before `before` (Masking stripped those turns' thinking, so their copy goes too).
-	 */
-	apply<M extends ToolResultLike>(messages: readonly M[], before: number): M[] | undefined {
+	/** A copy of `messages` with every placed anchor appended to its tool result. */
+	apply<M extends ToolResultLike>(messages: readonly M[]): M[] | undefined {
 		if (this.placed.size === 0) return undefined;
-		let turn = -1;
 		let changed = false;
 		const out = messages.map((m) => {
-			if (m.role === "assistant") turn++;
 			if (m.role !== "toolResult" || !m.toolCallId) return m;
 			const p = this.placed.get(m.toolCallId);
-			if (!p || turn < before) return m;
+			if (!p) return m;
 			changed = true;
 			const content = Array.isArray(m.content)
 				? m.content
@@ -151,13 +157,12 @@ export interface Anchor {
 	/**
 	 * A copy of `messages` with every Anchor placed so far appended to its tool result, or
 	 * undefined when there is none. A new Anchor is placed after the newest result first, when one
-	 * is due. `before` is the Turn before which Masking strips thinking: copies in Turns before it
-	 * are left out.
+	 * is due. Copies in Turns before `thinkingBefore`, where Masking strips thinking, are left out.
 	 */
 	apply<M extends Message>(
 		messages: readonly M[],
 		turns: number,
-		before: number,
+		thinkingBefore: number,
 		ctx: BudgetContext,
 	): M[] | undefined;
 }
@@ -170,7 +175,8 @@ export function createAnchor(settings: Settings, unread?: UnreadTracker): Anchor
 	const placements = new AnchorPlacements();
 	return {
 		reset: () => placements.clear(),
-		apply(messages, turns, before, ctx) {
+		apply(messages, turns, thinkingBefore, ctx) {
+			placements.dropBefore(thinkingBefore);
 			const last = messages.at(-1);
 			if (last?.role === "toolResult" && last.toolCallId) {
 				const budget = tokenBudget(settings, ctx);
@@ -186,7 +192,7 @@ export function createAnchor(settings: Settings, unread?: UnreadTracker): Anchor
 					if (text) placements.offer(last.toolCallId, text, turns, cfg.refreshTurns);
 				}
 			}
-			return placements.apply(messages, before);
+			return placements.apply(messages);
 		},
 	};
 }

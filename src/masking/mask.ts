@@ -26,17 +26,12 @@ export interface MaskState {
 	thinkingBefore: number;
 }
 
-/** What identifies a tool result of Turn `turn` across Requests. */
-export function resultKey(message: Message, turn: number): string {
-	return message.toolCallId ?? `turn${turn}`;
-}
-
-export interface HiddenOutput {
-	toolCallId: string;
-	toolName: string;
-	text: string;
-	/** Characters removed from the context (original text minus placeholder). */
-	savedChars: number;
+/**
+ * What identifies the tool result at `index` of the Transcript across Requests: its tool call
+ * id, or its position, which stays the same until a Handoff starts Masking over.
+ */
+export function resultKey(message: Message, index: number): string {
+	return message.toolCallId ?? `message${index}`;
 }
 
 /** A tool result's text and how many images it carries. */
@@ -75,46 +70,40 @@ function thinkingChars(message: Message): number {
 }
 
 /**
- * Returns a copy of `messages` with the results in `state.masked` replaced and, with
- * `stripThinking`, the thinking of Turns before `state.thinkingBefore` dropped, or
+ * Returns a copy of `messages` with the results in `state.masked` replaced by Placeholders and,
+ * with `stripThinking`, the thinking of Turns before `state.thinkingBefore` dropped, or
  * `changed: false` when nothing is. `save` stores the full text and returns where it went.
  */
 export function maskMessages<M extends Message>(
 	messages: readonly M[],
 	state: MaskState,
-	opts: Pick<MaskOptions, "stripThinking">,
+	stripThinking: boolean,
 	save: (toolCallId: string, text: string) => string | undefined,
-): { messages: M[]; changed: boolean; hidden: HiddenOutput[]; thinkingChars: number } {
-	const hidden: HiddenOutput[] = [];
-	let stripped = 0;
+): { messages: M[]; changed: boolean } {
 	if (state.masked.size === 0 && state.thinkingBefore <= 0)
-		return { messages: [...messages], changed: false, hidden, thinkingChars: stripped };
+		return { messages: [...messages], changed: false };
 
+	let changed = false;
 	let turn = -1;
-	const out = messages.map((m) => {
+	const out = messages.map((m, i) => {
 		if (m.role === "assistant") {
 			turn++;
-			if (!opts.stripThinking || turn >= state.thinkingBefore || !Array.isArray(m.content)) return m;
+			if (!stripThinking || turn >= state.thinkingBefore || !Array.isArray(m.content)) return m;
 			const parts = m.content as { type?: string }[];
 			const kept = parts.filter((p) => p?.type !== "thinking");
 			if (kept.length === parts.length) return m;
-			stripped += thinkingChars(m);
+			changed = true;
 			return { ...m, content: kept };
 		}
 		if (m.role !== "toolResult" || turn < 0) return m;
-		const id = resultKey(m, turn);
-		if (!state.masked.has(id)) return m;
+		const key = resultKey(m, i);
+		if (!state.masked.has(key)) return m;
 		const { text, images } = resultText(m.content);
-		const note = placeholder(text, images, text ? save(id, text) : undefined, Boolean(m.isError));
-		hidden.push({
-			toolCallId: id,
-			toolName: m.toolName ?? "tool",
-			text,
-			savedChars: Math.max(0, text.length - note.length),
-		});
+		const note = placeholder(text, images, text ? save(key, text) : undefined, Boolean(m.isError));
+		changed = true;
 		return { ...m, content: [{ type: "text", text: note }] };
 	});
-	return { messages: out, changed: hidden.length > 0 || stripped > 0, hidden, thinkingChars: stripped };
+	return { messages: out, changed };
 }
 
 /** What one Masking batch adds to the `MaskState`. */
@@ -172,7 +161,7 @@ export function planBatch(
 			return;
 		}
 		if (m.role !== "toolResult" || turn < 0 || turn >= aged || i > lastReply) return;
-		const key = resultKey(m, turn);
+		const key = resultKey(m, i);
 		if (state.masked.has(key) || opts.keepTools.has(m.toolName ?? "tool")) return;
 		const { text, images } = resultText(m.content);
 		if (isPlaceholder(text) || (text.length < opts.minChars && images === 0)) return;

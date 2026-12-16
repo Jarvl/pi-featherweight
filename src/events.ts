@@ -11,7 +11,7 @@ export interface FeatherweightEvents {
 	/** A Masking batch took effect. */
 	mask: {
 		/** Tool results this batch masked. */
-		hidden: number;
+		masked: number;
 		/** Estimated tokens this batch removed from each Request, thinking included. */
 		saved: number;
 		/** Estimated tokens of thinking this batch stripped (included in `saved`). */

@@ -93,7 +93,7 @@ describe("masking hooks", () => {
 		expect(resultOf(msgs, 0)).toContain("line 0"); // input not mutated
 		expect(resultOf(out, 14)).toContain("line 0"); // the newest turns stay whole
 		expect(masks).toHaveLength(1);
-		expect(masks[0]?.hidden).toBeGreaterThan(0);
+		expect(masks[0]?.masked).toBeGreaterThan(0);
 		expect(masks[0]?.saved).toBeGreaterThan(0);
 
 		// The next Requests extend this one: what is masked does not change between batches.

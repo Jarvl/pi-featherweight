@@ -107,10 +107,10 @@ export function createMasking(settings: Settings, bus: EventBus, store: OutputSt
 				thinkingBefore = batch.thinkingBefore;
 				batchAt = turns;
 			}
-			const result = maskMessages(messages, { masked, thinkingBefore }, opts, save);
+			const result = maskMessages(messages, { masked, thinkingBefore }, cfg.stripThinking, save);
 			if (batch)
 				bus.emit("mask", {
-					hidden: batch.results.length,
+					masked: batch.results.length,
 					saved: batch.saved,
 					thinking: batch.thinking || undefined,
 				});

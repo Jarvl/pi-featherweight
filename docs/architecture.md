@@ -74,7 +74,7 @@ pi stays a stock install that you update normally. All small-model behaviour liv
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Each module is a folder under `src/` with its own settings block and switch, so it can be turned off to measure its effect. They are wired together in one place, `createFeatherweight`, which fixes the order of their handlers on shared pi events. The modules share some state: the Masking boundary, where Anchors were placed, the turn count, the output store. That is why they are one extension; see ADR 0003. Nothing supports replacing one module with another implementation.
+Each module is a folder under `src/` with its own settings block and switch, so it can be turned off to measure its effect. They are wired together in one place, `createFeatherweight`, which fixes the order of their handlers on shared pi events. The modules share some state: which results are masked, where Anchors were placed, the turn count, the output store. That is why they are one extension; see ADR 0003. Nothing supports replacing one module with another implementation.
 
 The two starred modules, the Anchor and the Completion gate, have the strongest evidence for raising a small model's output quality.
 
@@ -87,7 +87,7 @@ Each model call is assembled from most stable to least stable, so the cached pre
 1. **Stable prefix:** system prompt, tool definitions, skill index and capped AGENTS.md. This changes only between sessions, or when a tool is Loaded or Unloaded.
 2. **Handoff note**, if a Handoff has happened.
 3. **Working turns:** messages and tool results since the last Handoff. The last 3 turns stay whole. Once Fill passes half the window, the largest older tool output is replaced by a one-line Placeholder that points to the Saved output.
-4. **Anchor:** the Task (its first 1,500 characters, keeping start and end), the Plan with each step's state (written by the model through the `plan` tool), and the parts of files left unread. Once Fill passes 40% of the window, it is appended to the newest tool result and kept there on later Requests; a new copy is added when its text changes or every 8 turns, and old copies go with masked turns. Never saved to the session.
+4. **Anchor:** the Task (its first 1,500 characters, keeping start and end), the Plan with each step's state (written by the model through the `plan` tool), and the parts of files left unread. Once Fill passes 40% of the window, it is appended to the newest tool result and kept there on later Requests; a new copy is added when its text changes or every 8 turns, and old copies go once Masking strips the thinking of their turn. Never saved to the session.
 
 The Anchor is append-only because of what the SWE-bench run showed. A block rebuilt at the very end of every Request sits between the history and the model's reply, so on the next call llama.cpp has to roll back past it and reprocess the previous reply, thinking included. Featherweight runs reprocessed 6 to 8 times as many prompt tokens as stock pi this way: a median of 1,339 vs 136 uncached tokens per call on Ornith-1.5-35B-A3B, and 2,046 vs 433 on Qwen 4. The research behind the Anchor found that the end of the prompt matters most past about half the window, so below 40% it is left out.
 
@@ -105,7 +105,7 @@ Results used to be masked oldest first, never within the last 10 turns. Several 
 
 When the kept turns hold most of the tokens, no batch can reach 30%, and Fill is over half again on the next turn. In the second SWE-bench run that started a batch every one or two turns, 4 to 7 times in a long session, each time for a near-full reread. So batches are at least 5 turns apart, and a batch that would remove less than 10% of the window (thinking included) is skipped until more can be removed.
 
-What is masked is held as the set of masked results and the turn before which thinking is stripped. Both change only in a batch and both start over after a Handoff. An Anchor copy is dropped once that turn passes the copy's own turn.
+What is masked is held as the set of masked results and the turn before which thinking is stripped. Both change only in a batch and both start over after a Handoff. An Anchor copy is dropped once that turn passes the copy's own turn. When that drops the only copy, a new one is placed on the same Request, so a Request past 40% Fill is never left without an Anchor.
 
 Replaying the 8 SWE-bench Verified Mini sessions that masked (`scripts/masking-replay.ts`, 65K window) gives no batches closer than 5 turns in either order. Size order with the last 10 turns kept starts 15 batches, the same as age order, and with the last 3 kept it starts 18. The tokens read again after batches fall from about 297K (age order) to about 213K, because each Request is smaller once more is masked. The replay takes Fill from the recorded runs, so it cannot show how Fill evolves under size order. The default of 3 kept turns is provisional until the task set and SWE-bench Mini are run with 0, 3 and 10.
 
@@ -345,12 +345,12 @@ To be removed:
 Not built, in rough order:
 
 1. The settings sweep in the benchmark runner (it also sets the number of turns Masking keeps whole)
-3. The system prompt rewritten into at most 12 small-model rules
-4. The budget alarm
-5. Skills for common CLIs
-6. Promote and Demote
-7. Side-model jobs, `/big`, `/think` and the lessons file
-8. Narrowing Completion checks to the files that changed
+2. The system prompt rewritten into at most 12 small-model rules
+3. The budget alarm
+4. Skills for common CLIs
+5. Promote and Demote
+6. Side-model jobs, `/big`, `/think` and the lessons file
+7. Narrowing Completion checks to the files that changed
 
 A baseline of stock pi at 64K and 32K on the task set, with thinking off and on, has tooling but no recorded results yet.
 
